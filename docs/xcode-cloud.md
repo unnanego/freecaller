@@ -17,7 +17,7 @@ the files Flutter makes for Xcode and runs `pod install`; Xcode Cloud then archi
    build (26 for 1.1.7). Xcode Cloud counts up from there. After a manual upload, raise it above that build again.
 
 Claude can add the "don't build if only these change" exclusions through the App Store Connect API once the workflow
-exists: `deploy/`, `docs/`, `android/`, `tools/`, `design_handoff_caller_app/`, `*.md`.
+exists: `deploy/`, `functions/`, `docs/`, `android/`, `tools/`, `design_handoff_caller_app/`, `*.md`.
 
 ## Notes
 
