@@ -90,7 +90,10 @@ final class CallController: NSObject, ObservableObject {
     registry.desiredPushTypes = [.voIP]
     self.registry = registry
 
-    session.onAccountChanged = { [weak self] in self?.registerDevice() }
+    session.onAccountChanged = { [weak self] in
+      self?.pushRegistered = false  // registered for the OLD account, if at all
+      self?.registerDevice()
+    }
     session.onWillSignOut = { userId, token, deviceId in
       // Stop ringing for an account this watch is leaving. Best effort: the
       // devices hook also hands the row over on the next registration.
@@ -159,7 +162,15 @@ final class CallController: NSObject, ObservableObject {
 
   // MARK: - push registration
 
+  /// Retry for a failed registration. One failure used to be final: a watch
+  /// whose single attempt hit a TLS error (2026-10-11, -1200) stayed off the
+  /// server's device list, and calls to its account rang only the iPhone.
+  private var registerRetry: Task<Void, Never>?
+  private var registerAttempt = 0
+
   func registerDevice() {
+    registerRetry?.cancel()
+    registerRetry = nil
     guard let voip = voipToken, session.isSignedIn, let token = session.token else { return }
     let uid = session.userId
     let deviceId = session.deviceId
@@ -167,11 +178,20 @@ final class CallController: NSObject, ObservableObject {
       do {
         try await PocketBase.shared.upsertDevice(userId: uid, deviceId: deviceId, voipToken: voip, token: token)
         self.pushRegistered = true
+        self.registerAttempt = 0
         Log.info("push registered")
       } catch let error as PBError where error.status == 401 {
         self.session.tokenRejected()
       } catch {
-        Log.error("push registration failed", error)
+        // 5 s, 15 s, 45 s… capped at 5 min, until it lands or the account changes.
+        let delay = min(300, 5 * pow(3, Double(min(self.registerAttempt, 5))))
+        self.registerAttempt += 1
+        Log.error("push registration failed (retry in \(Int(delay)) s)", error)
+        self.registerRetry = Task {
+          try? await Task.sleep(for: .seconds(delay))
+          guard !Task.isCancelled, !self.pushRegistered, self.session.userId == uid else { return }
+          self.registerDevice()
+        }
       }
     }
   }

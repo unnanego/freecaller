@@ -55,7 +55,6 @@
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "E3B4DC8250EDDF3435A70B54"
             BuildableName = "FreecallerWatch.app"
-            BlueprintName = "FreecallerWatch"
             ReferencedContainer = "container:Runner.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
@@ -72,7 +71,6 @@
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "E3B4DC8250EDDF3435A70B54"
             BuildableName = "FreecallerWatch.app"
-            BlueprintName = "FreecallerWatch"
             ReferencedContainer = "container:Runner.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
