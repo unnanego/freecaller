@@ -8,7 +8,7 @@
 # docs/xcode-cloud.md) above the last uploaded build.
 set -e
 
-FLUTTER_VERSION=3.44.6
+FLUTTER_VERSION=3.50.4
 
 # CocoaPods first: Flutter may run pod install itself during the config build.
 HOMEBREW_NO_AUTO_UPDATE=1 brew install cocoapods
