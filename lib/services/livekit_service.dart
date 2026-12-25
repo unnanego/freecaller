@@ -81,7 +81,53 @@ class LiveKitService {
   /// while it was awaiting has been overtaken and must not install its room.
   int _generation = 0;
 
-  Future<void> connect(String callId, {required bool video}) async {
+  /// Ask the server for this call's room token.
+  ///
+  /// Public so a caller can start it EARLY, alongside work it would otherwise
+  /// wait behind: the callee fetches it while the accept write is on the wire
+  /// (the server mints for a `ringing` call as well as an `accepted` one), and
+  /// hands the future to [connect]. Each step of setting up a call is a round
+  /// trip to Moscow, and server logs showed them strictly in a row.
+  ///
+  /// Bounded: on a network that drops packets the request otherwise hangs for
+  /// as long as the OS keeps the socket, and the caller sat on «Соединение…»
+  /// for all of it.
+  Future<LiveKitGrant> fetchGrant(String callId) async {
+    // The server checks we are a participant of a call that is still live
+    // before it mints anything (pb_hooks/livekit.pb.js).
+    final result = await _pb
+        .send<Map<String, dynamic>>(
+          Config.pbLiveKitTokenPath,
+          method: 'POST',
+          body: {'callId': callId},
+        )
+        .timeout(Config.roomTokenTimeout);
+    final data = Map<String, dynamic>.from(result);
+    return LiveKitGrant(
+      token: data['token'] as String,
+      url: data['url'] as String,
+      iceServers: _parseIceServers(data['iceServers']),
+    );
+  }
+
+  /// Desired mic state while the mic is being published as part of the join
+  /// (see [connect]); null when no such publish is pending.
+  ///
+  /// The join publishes the mic itself, on a task of its own inside the SDK.
+  /// A [setMicEnabled] landing while that is still in flight — and the engine
+  /// makes one right after connecting, iOS another when CallKit hands over the
+  /// audio session — would find no mic publication yet and publish a SECOND
+  /// one. So until the join's publish lands, [setMicEnabled] only records what
+  /// it wants, and it is applied to the publication once it exists.
+  bool? _micWantedDuringJoin;
+  Completer<void>? _joinMicPublished;
+
+  Future<void> connect(
+    String callId, {
+    required bool video,
+    bool micEnabled = true,
+    Future<LiveKitGrant>? grant,
+  }) async {
     // Never open a second room for the SAME call — a duplicate identity would
     // kick the first. A room left over from a DIFFERENT call is a different
     // problem: returning early there would hand the new call a connection to
@@ -98,26 +144,19 @@ class LiveKitService {
     // published, with nobody left to close it until the next call. So note the
     // generation here and refuse to go on if it moved.
     final generation = ++_generation;
-    // The server checks we are a participant of a call that is still live
-    // before it mints anything (pb_hooks/livekit.pb.js).
-    final result = await _pb.send<Map<String, dynamic>>(
-      Config.pbLiveKitTokenPath,
-      method: 'POST',
-      body: {'callId': callId},
-    );
+    final granted = await (grant ?? fetchGrant(callId));
     if (generation != _generation) {
       throw StateError('livekit connect for $callId overtaken before joining');
     }
-    final data = Map<String, dynamic>.from(result);
-    final token = data['token'] as String;
-    final url = data['url'] as String;
+    final token = granted.token;
+    final url = granted.url;
     // Optional TURN relay advertised by the backend (coturn over TLS/443) for
     // clients whose network throttles the direct media path to the SFU — the
     // callee on such a network otherwise can't bring media up in time and the
     // call drops right after answer. The server sends short-lived credentials;
     // we hand them to the peer connection. `iceTransportPolicy` stays default
     // ('all'), so healthy clients still go direct and only fall back to relay.
-    final iceServers = _parseIceServers(data['iceServers']);
+    final iceServers = granted.iceServers;
 
     _cameraPosition = CameraPosition.front;
     final room = Room(
@@ -193,10 +232,35 @@ class LiveKitService {
         _reconnecting = false;
         _updateInterrupted();
       })
+      ..on<LocalTrackPublishedEvent>((event) {
+        if (event.publication.source == TrackSource.microphone) {
+          _settleJoinMic(room);
+        }
+      })
       ..on<RoomDisconnectedEvent>((event) {
         log('livekit disconnected: ${event.reason}');
         _disconnected.add(null);
       });
+
+    // Publish the mic as part of the join rather than after it. Published
+    // afterwards, it waited for the join to finish and then set up a second
+    // connection to the SFU from scratch (the publisher side), which the SFU
+    // logs showed costing 0.6–1.2 s on every call. Asked for here, the SDK
+    // starts it the moment the server answers the join, alongside the rest.
+    // The mic still stays silent on iOS until CallKit activates the audio
+    // session (manual audio, AppDelegate), exactly as before.
+    // A user who muted while «Соединение…» was up gets no join publish at all;
+    // their later unmute publishes the mic the ordinary way.
+    if (micEnabled) {
+      final joinMic = Completer<void>();
+      _joinMicPublished = joinMic;
+      _micWantedDuringJoin = true;
+      // A publish that never lands must not hold every later mic change
+      // hostage: after this long, mic changes go straight to the SDK again.
+      Future.delayed(Config.joinMicPublishTimeout, () {
+        if (identical(_joinMicPublished, joinMic)) _settleJoinMic(room);
+      });
+    }
 
     try {
       await room.connect(
@@ -207,6 +271,9 @@ class LiveKitService {
             : ConnectOptions(
                 rtcConfiguration: RTCConfiguration(iceServers: iceServers),
               ),
+        fastConnectOptions: micEnabled
+            ? FastConnectOptions(microphone: const TrackOption(enabled: true))
+            : null,
       );
       if (generation != _generation) {
         throw StateError('livekit connect for $callId overtaken while joining');
@@ -215,6 +282,7 @@ class LiveKitService {
       // Failed or overtaken: either way this room is nobody's. Close it here —
       // disconnect() only knows about a room that was installed.
       if (identical(_listener, listener)) _listener = null;
+      _releaseJoinMic();
       try {
         await listener.dispose();
         await room.disconnect();
@@ -347,7 +415,37 @@ class LiveKitService {
   }
 
   Future<void> setMicEnabled(bool enabled) async {
+    final pending = _joinMicPublished;
+    if (pending != null && !pending.isCompleted) {
+      // The join is still publishing the mic: note the wish, and
+      // [_settleJoinMic] applies it to that publication when it lands.
+      _micWantedDuringJoin = enabled;
+      return;
+    }
     await _room?.localParticipant?.setMicrophoneEnabled(enabled);
+  }
+
+  /// The mic publish started by the join has landed (or given up): apply the
+  /// last mic state asked for in the meantime, and let later changes through.
+  void _settleJoinMic(Room room) {
+    final wanted = _micWantedDuringJoin;
+    final pending = _joinMicPublished;
+    // Already settled, or released by a disconnect / failed join.
+    if (pending == null || pending.isCompleted) return;
+    _releaseJoinMic();
+    // `_room` is still null while connect() is finishing; any OTHER room
+    // means this one has been replaced.
+    if (wanted != null && identical(_room ?? room, room)) {
+      room.localParticipant?.setMicrophoneEnabled(wanted).then((_) {},
+          onError: (Object e) => log('applying mic state after join failed', error: e));
+    }
+  }
+
+  void _releaseJoinMic() {
+    final pending = _joinMicPublished;
+    _joinMicPublished = null;
+    _micWantedDuringJoin = null;
+    if (pending != null && !pending.isCompleted) pending.complete();
   }
 
   /// Safe to call repeatedly: iOS can't capture camera while backgrounded
@@ -389,6 +487,7 @@ class LiveKitService {
 
   Future<void> disconnect() async {
     _generation++; // strands any connect() still in flight — see there
+    _releaseJoinMic();
     final room = _room;
     _room = null;
     _roomCallId = null;
@@ -403,4 +502,14 @@ class LiveKitService {
     await room?.disconnect();
     await room?.dispose();
   }
+}
+
+/// What the server hands out for joining one call's room: the token, the SFU
+/// address, and the optional TURN relay. See [LiveKitService.fetchGrant].
+class LiveKitGrant {
+  const LiveKitGrant({required this.token, required this.url, required this.iceServers});
+
+  final String token;
+  final String url;
+  final List<RTCIceServer> iceServers;
 }

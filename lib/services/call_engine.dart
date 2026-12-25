@@ -175,7 +175,9 @@ class CallEngine extends ChangeNotifier {
               // the call dies here in silence, with Telecom showing an active
               // call, no audio, and the caller ringing on to the timeout.
               log('cold start: completing native accept of ${doc.callId}');
-              await _accept(doc.callId);
+              // Hand over the record just read: _accept would otherwise read
+              // it again, one more round trip before the answer is written.
+              await _accept(doc.callId, known: doc);
             } else {
               _adoptIncoming(doc);
             }
@@ -341,17 +343,8 @@ class CallEngine extends ChangeNotifier {
         isVideo: video,
       );
       if (!_owns(callId)) return _abandonStart(callId, docCreated: true);
-      // Join the room immediately: the caller waits alone so audio is
-      // instant the moment the callee accepts.
-      await _livekit.connect(callId, video: video);
-      if (!_owns(callId)) return _abandonStart(callId, docCreated: true);
-      await _enableMediaWhenReady();
-      if (!_owns(callId)) return _abandonStart(callId, docCreated: true);
     } catch (e) {
       log('startCall failed', error: e);
-      // A connect overtaken by a teardown throws too (LiveKitService.connect);
-      // that call is already over, and tearing down again here would hit
-      // whatever call came next.
       if (!_owns(callId)) return _abandonStart(callId, docCreated: true);
       // `cancelled`, not `ended`: the doc is still `ringing` at this point and
       // the server only allows ringing -> accepted|declined|cancelled|missed
@@ -365,18 +358,46 @@ class CallEngine extends ChangeNotifier {
       return;
     }
 
-    _ringTimer = Timer(Config.ringTimeout, () async {
-      if (_phase == EnginePhase.dialing) {
-        await _teardown(CallOutcome.noAnswer, writeState: CallState.missed);
-      }
-    });
-
+    // The call exists and the callee is being rung: from here on it can be
+    // answered, declined or missed at any moment, so the ring timer and the
+    // watch on the call record start NOW — not after the room join below. They
+    // used to wait for it, and the join is several round trips: an answer that
+    // came in meanwhile went unnoticed until it finished, and a join that never
+    // finished meant no ring timeout and no answer ever, on «Соединение…» until
+    // the user gave up.
+    //
     // Watch for the answer BEFORE the ringback, and never behind it. The tone
     // is a plugin call into an audio session CallKit owns, and it used to be
     // awaited first: a tone that never came back meant the answer was never
     // looked for, and the caller sat on «Соединение…» through a call the
     // server shows connected with audio both ways (2026-10-04, iPhone).
+    _ringTimer = Timer(Config.ringTimeout, () async {
+      if (_phase == EnginePhase.dialing && _owns(callId)) {
+        await _teardown(CallOutcome.noAnswer, writeState: CallState.missed);
+      }
+    });
     _watchDoc(callId);
+
+    try {
+      // Join the room while it rings: the caller waits alone so audio is
+      // instant the moment the callee accepts.
+      await _livekit.connect(callId, video: video, micEnabled: !_muted);
+      if (!_owns(callId)) return _abandonStart(callId, docCreated: true);
+      await _enableMediaWhenReady();
+      if (!_owns(callId)) return _abandonStart(callId, docCreated: true);
+    } catch (e) {
+      log('startCall: joining the room failed', error: e);
+      // A connect overtaken by a teardown throws too (LiveKitService.connect);
+      // that call is already over, and tearing down again here would hit
+      // whatever call came next.
+      if (!_owns(callId)) return _abandonStart(callId, docCreated: true);
+      // Whatever this side owes the record for where the call has got to: still
+      // ringing is `cancelled` (see above), but the callee may have answered
+      // while the join was failing, and then only `ended` is legal.
+      await _teardown(CallOutcome.failed,
+          writeState: _ownedTerminalState(_phase));
+      return;
+    }
 
     // Ringback while we wait for the callee to pick up. It plays through its
     // own player, not the room, so it needs the route applied to it separately
@@ -451,7 +472,9 @@ class CallEngine extends ChangeNotifier {
     } catch (_) {}
   }
 
-  Future<void> _accept(String callId) async {
+  /// [known] is the call record when the caller has just read it, to save
+  /// reading it again.
+  Future<void> _accept(String callId, {CallDoc? known}) async {
     // The native call UI delivers 'accept' more than once. Joining the
     // LiveKit room a second time with the same identity kicks the first
     // session (DisconnectReason.duplicateIdentity), ending the call — so
@@ -497,13 +520,20 @@ class CallEngine extends ChangeNotifier {
         );
       }
       if (_session?.callId != callId) {
-        final doc = await _calls.getCall(callId);
+        final doc = known?.callId == callId ? known : await _calls.getCall(callId);
         if (doc == null || doc.calleeId != _myUid) {
           await _endUnadoptedNativeCall(callId);
           return;
         }
         _adoptIncoming(doc);
       }
+      // Ask for the room token NOW, alongside the accept write, instead of
+      // after it: the server mints one for a call that is still ringing. Server
+      // logs had the two strictly one after the other, a full round trip apart,
+      // on every answered call. If the accept then fails the token simply goes
+      // unused — and its own failure is [_join]'s to report, not this one's.
+      final grant = _livekit.fetchGrant(callId);
+      unawaited(grant.then((_) {}, onError: (Object _) {}));
       await _calls.accept(callId);
       accepted = true;
       if (!_owns(callId)) {
@@ -522,7 +552,7 @@ class CallEngine extends ChangeNotifier {
         }
         return;
       }
-      await _join(callId);
+      await _join(callId, grant: grant);
     } catch (e) {
       log('accept failed', error: e);
       if (_owns(callId)) {
@@ -550,16 +580,18 @@ class CallEngine extends ChangeNotifier {
     await _clearStaleNativeCalls(_session?.callId ?? '');
   }
 
-  Future<void> _join(String callId) async {
+  Future<void> _join(String callId, {Future<LiveKitGrant>? grant}) async {
     // Show the call screen immediately on answer; the LiveKit connect below
     // takes ~1-2s and shouldn't leave the user staring at the ringing UI.
     _livekit.prepareRoute(video: _session?.isVideo ?? false);
     _setPhase(EnginePhase.inCall);
-    await _locks.acquire();
-    // Same reason as the outgoing side: a leftover Telecom call owns the audio
-    // route, and this one is about to need it.
-    await _clearStaleNativeCalls(callId);
-    await _livekit.connect(callId, video: _session?.isVideo ?? false);
+    // Both are local platform calls with nothing between them, so together:
+    // the Wi-Fi/CPU locks, and — same reason as the outgoing side — clearing a
+    // leftover Telecom call that would otherwise own the audio route this one
+    // is about to need.
+    await Future.wait([_locks.acquire(), _clearStaleNativeCalls(callId)]);
+    await _livekit.connect(callId,
+        video: _session?.isVideo ?? false, micEnabled: !_muted, grant: grant);
     if (!_owns(callId)) return;
     await _enableMediaWhenReady();
     if (!_owns(callId)) return;
@@ -644,6 +676,10 @@ class CallEngine extends ChangeNotifier {
   }
 
   Future<void> _enableMediaWhenReady() async {
+    // The join already started publishing the mic (LiveKitService.connect);
+    // while that is in flight this only records the wanted state, so it cannot
+    // publish a second one. Kept for the cases the join did not cover.
+    //
     // Publish the mic on both platforms. On iOS the actual audio I/O is still
     // gated natively by RTCAudioSession manual-audio (AppDelegate) until
     // CallKit activates the session, so lock-screen answers stay safe — and
