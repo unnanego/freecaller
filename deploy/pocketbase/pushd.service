@@ -1,0 +1,24 @@
+[Unit]
+Description=freecaller pushd (APNs/FCM sender, fed by the PocketBase hooks)
+After=network.target
+Before=pocketbase.service
+
+[Service]
+Type=simple
+User=pocketbase
+Group=pocketbase
+ExecStart=/usr/bin/python3 /opt/freecaller/pushd.py
+Restart=always
+RestartSec=2
+Environment=PYTHONUNBUFFERED=1
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/freecaller
+# A tiny box shared with LiveKit and PocketBase: a runaway here must die alone.
+MemoryMax=200M
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

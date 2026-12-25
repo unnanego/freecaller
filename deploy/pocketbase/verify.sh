@@ -405,7 +405,7 @@ check 200 "$(code "$R")" "alice rings bob (should trigger the push hook)"
 sleep 4
 # Match loosely, then inspect: "hook never ran" and "hook ran but the push
 # failed" are different diagnoses and a literal grep conflates them.
-LOGLINE=$(journalctl -u pocketbase --since "90 seconds ago" --no-pager \
+LOGLINE=$(journalctl -u pocketbase -u pushd --since "90 seconds ago" --no-pager \
           | grep -E "ring push.*$CALL3" | tail -1)
 if [ -z "$LOGLINE" ]; then
   printf '  \033[31mFAIL\033[0m  no "ring push" line for %s — hook did not run\n' "$CALL3"
@@ -414,7 +414,7 @@ elif [[ "$LOGLINE" == *FAILED* ]]; then
   printf '  \033[31mFAIL\033[0m  hook ran but the push errored: %s\n' "${LOGLINE#*FAILED }"
   FAILED=$((FAILED+1))
 else
-  printf '  \033[32mPASS\033[0m  hook invoked push.py and it returned a result\n'
+  printf '  \033[32mPASS\033[0m  hook handed the push on and it returned a result\n'
 fi
 
 # APNs said BadDeviceToken, so the hook must have deleted the device record.
@@ -442,7 +442,7 @@ check 200 "$(code "$(req GET "/api/collections/devices/records/$B_DEV_AND" "$SU_
 R=$(req PATCH "/api/collections/calls/records/$CALL4" "$A_TOK" '{"state":"cancelled"}')
 check 200 "$(code "$R")" "alice cancels the ringing call"
 sleep 4
-LOGLINE=$(journalctl -u pocketbase --since "90 seconds ago" --no-pager \
+LOGLINE=$(journalctl -u pocketbase -u pushd --since "90 seconds ago" --no-pager \
           | grep -E "cancel push.*$CALL4" | tail -1)
 if [ -z "$LOGLINE" ]; then
   printf '  \033[31mFAIL\033[0m    -> no "cancel push" line for %s\n' "$CALL4"
