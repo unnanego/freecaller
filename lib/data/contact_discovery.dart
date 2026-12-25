@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
@@ -124,6 +125,41 @@ class ContactNames {
   String resolve(String uid, String fallback) {
     final name = _byUid[uid];
     return (name != null && name.isNotEmpty) ? name : fallback;
+  }
+
+  /// Where the names are kept between launches. AppDelegate.swift reads the
+  /// same entry (as `flutter.deviceNames`) — keep the two in step.
+  static const _savedKey = 'deviceNames';
+
+  /// Keep these names on the phone, for the ringing screen.
+  ///
+  /// A call rings before the app is running: on Android from the FCM background
+  /// isolate, on iOS from the PushKit handler with no Dart at all. Neither can
+  /// read the address book and ask the server who is who in time, and the push
+  /// itself only knows what the caller calls themselves.
+  Future<void> save() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_savedKey, jsonEncode(_byUid));
+  }
+
+  static Future<void> forgetSaved() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_savedKey);
+  }
+
+  /// The names from the last [save], or [empty]. Never throws: a ring must not
+  /// fail over a name.
+  static Future<ContactNames> saved() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload(); // written by another isolate
+      final raw = prefs.getString(_savedKey);
+      if (raw == null) return empty;
+      return ContactNames(Map<String, String>.from(jsonDecode(raw) as Map));
+    } catch (e) {
+      log('reading saved contact names failed', error: e);
+      return empty;
+    }
   }
 }
 

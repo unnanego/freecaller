@@ -155,6 +155,7 @@ class _SignedInShellState extends State<SignedInShell> with WidgetsBindingObserv
     final discovered = loaded;
     if (discovered == null) {
       // No consent or no permission: nothing was read, and nothing was sent.
+      _keepNames(ContactNames.forgetSaved());
       _syncSiriContacts();
       return;
     }
@@ -172,8 +173,12 @@ class _SignedInShellState extends State<SignedInShell> with WidgetsBindingObserv
           if (c.onApp && !blocked.contains(c.deviceId)) c.toContact(),
       ];
     });
+    _keepNames(_names.save()); // for calls that ring before the app is up
     _syncSiriContacts(); // re-teach Siri with the device names once we have them
   }
+
+  void _keepNames(Future<void> work) => work
+      .catchError((Object e) => log('keeping contact names failed', error: e));
 
   /// Hand everyone callable to Siri/the Intents extension, under the names they
   /// are saved as in the device address book, so «Позвони Mom» resolves.
@@ -308,7 +313,16 @@ class _SignedInShellState extends State<SignedInShell> with WidgetsBindingObserv
       final match = [..._contacts, ..._discovered]
           .where((c) => c.uid == request.contactUid);
       if (match.isNotEmpty) {
-        engine.startCall(match.first, video: request.video);
+        // The roster carries the name they gave themselves; show ours.
+        final contact = match.first;
+        engine.startCall(
+          Contact(
+            uid: contact.uid,
+            displayName: _names.resolve(contact.uid, contact.displayName),
+            phone: contact.phone,
+          ),
+          video: request.video,
+        );
       }
     });
 
@@ -324,6 +338,7 @@ class _SignedInShellState extends State<SignedInShell> with WidgetsBindingObserv
         } else if (data['type'] == 'incoming_call') {
           _s.callUi.showIncoming(CallDisplay(
             callId: callId,
+            peerUid: data['callerId'] as String? ?? '',
             peerName: data['callerName'] as String? ?? '',
             peerPhone: data['callerPhone'] as String? ?? '',
             isVideo: data['video'] == 'true',
@@ -355,6 +370,7 @@ class _SignedInShellState extends State<SignedInShell> with WidgetsBindingObserv
   /// people stayed speakable after sign-out — «Позвони …» resolved to a uid the
   /// next account has never heard of.
   void _forgetSiriContacts() {
+    _keepNames(ContactNames.forgetSaved());
     try {
       _s.intents.syncContacts(const []);
     } catch (e) {

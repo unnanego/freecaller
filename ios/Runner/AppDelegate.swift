@@ -221,6 +221,18 @@ import flutter_callkit_incoming
     }
   }
 
+  /// The name this phone's owner saved the caller under, if any; the push only
+  /// carries what callers call themselves. Written by Dart (ContactNames.save),
+  /// read here directly because Dart may not be running. Nil before the first
+  /// unlock after a restart, when UserDefaults can't be read.
+  static func savedContactName(uid: String?) -> String? {
+    guard let uid, let raw = UserDefaults.standard.string(forKey: "flutter.deviceNames"),
+      let names = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: String],
+      let name = names[uid], !name.isEmpty
+    else { return nil }
+    return name
+  }
+
   // MARK: - PushKit (VoIP push → CallKit, synchronously)
 
   func pushRegistry(
@@ -255,7 +267,9 @@ import flutter_callkit_incoming
     // AND never called completion. This creates the instance if need be.
     let plugin = SwiftFlutterCallkitIncomingPlugin.ensureSharedInstance()
     let appName = "Звонилка"
-    let callerName = (payloadDict["callerName"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+    let callerName =
+      Self.savedContactName(uid: payloadDict["callerId"] as? String)
+      ?? (payloadDict["callerName"] as? String).flatMap { $0.isEmpty ? nil : $0 }
     let isCancel = (payloadDict["cancel"] as? String) == "true"
 
     // The call id must be a UUID — CallKit takes nothing else. The plugin

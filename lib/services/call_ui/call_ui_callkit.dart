@@ -7,6 +7,7 @@ import 'package:permission_handler/permission_handler.dart';
 
 import '../../core/config.dart';
 import '../../core/log.dart';
+import '../../data/contact_discovery.dart';
 import '../../data/diagnostics_repo.dart';
 import 'call_ui.dart';
 
@@ -120,9 +121,9 @@ class CallKitCallUi implements CallUi {
     }
   }
 
-  CallKitParams _params(CallDisplay call) => CallKitParams(
+  CallKitParams _params(CallDisplay call, String name) => CallKitParams(
         id: call.callId,
-        nameCaller: call.peerName,
+        nameCaller: name,
         appName: 'Звонилка',
         handle: call.peerPhone,
         type: call.isVideo ? 1 : 0,
@@ -190,9 +191,10 @@ class CallKitCallUi implements CallUi {
   bool _swallowEcho(String id) => _endedByUs.remove(id.toLowerCase());
 
   @override
-  Future<void> showIncoming(CallDisplay call) {
+  Future<void> showIncoming(CallDisplay call) async {
     _pluginCalls.add(call.callId);
-    return FlutterCallkitIncoming.showCallkitIncoming(_params(call));
+    final name = (await ContactNames.saved()).resolve(call.peerUid, call.peerName);
+    await FlutterCallkitIncoming.showCallkitIncoming(_params(call, name));
   }
 
   @override
@@ -203,7 +205,7 @@ class CallKitCallUi implements CallUi {
     // in-call UI. iOS still needs CallKit here (CXStartCallAction).
     if (Platform.isAndroid) return Future.value();
     _pluginCalls.add(call.callId);
-    return FlutterCallkitIncoming.startCall(_params(call));
+    return FlutterCallkitIncoming.startCall(_params(call, call.peerName));
   }
 
   @override

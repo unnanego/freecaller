@@ -199,7 +199,11 @@ final class CallController: NSObject, ObservableObject {
   // MARK: - incoming push
 
   private func handlePush(_ dict: [AnyHashable: Any], completion: @escaping @Sendable () -> Void) {
-    let name = (dict["callerName"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? Config.appName
+    // The name saved on the iPhone first; the push has only the caller's own.
+    let callerId = dict["callerId"] as? String
+    let name =
+      session.contacts.first { $0.uid == callerId && !$0.displayName.isEmpty }?.displayName
+      ?? (dict["callerName"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? Config.appName
 
     // CallKit takes only UUIDs, and Apple wants a call reported for EVERY VoIP
     // push, garbage included — failing that gets the app killed and its pushes

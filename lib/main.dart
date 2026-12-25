@@ -39,6 +39,7 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   if (data['type'] != 'incoming_call') return;
   await CallKitCallUi().showIncoming(CallDisplay(
     callId: callId,
+    peerUid: data['callerId'] as String? ?? '',
     peerName: data['callerName'] as String? ?? '',
     peerPhone: data['callerPhone'] as String? ?? '',
     isVideo: data['video'] == 'true',

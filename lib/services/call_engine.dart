@@ -254,6 +254,7 @@ class CallEngine extends ChangeNotifier {
       // native ring IS the incoming UI.
       await _callUi.showIncoming(CallDisplay(
         callId: doc.callId,
+        peerUid: doc.callerId,
         peerName: doc.callerName,
         peerPhone: doc.callerPhone,
         isVideo: doc.isVideo,

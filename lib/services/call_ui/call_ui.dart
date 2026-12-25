@@ -10,10 +10,17 @@ class CallDisplay {
     required this.peerName,
     required this.peerPhone,
     required this.isVideo,
+    this.peerUid = '',
     this.accepted = false,
   });
 
   final String callId;
+
+  /// Who is calling, so the ring can show the name this phone's owner saved
+  /// them under instead of [peerName]. Empty when not known.
+  final String peerUid;
+
+  /// The name the caller gave themselves (or, outgoing, the one to show).
   final String peerName;
   final String peerPhone;
   final bool isVideo;
