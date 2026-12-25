@@ -374,6 +374,15 @@ class _InCallScreenState extends State<InCallScreen> {
                   : const ColoredBox(color: _Call.bgBottom),
             ),
           ),
+          // Our own camera's renderer has a tap detector inside it (focus),
+          // which beats the screen-wide one above and swallowed the tap that
+          // brings the buttons back. This layer sits in front of it and so wins
+          // the tap; translucent, so a pinch still reaches the renderer's zoom.
+          GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            excludeFromSemantics: true,
+            onTap: _toggleControls,
+          ),
           // Name/timer + controls fade together; the feed and self-view stay.
           AnimatedOpacity(
             opacity: _controlsVisible ? 1 : 0,
@@ -462,25 +471,33 @@ class _InCallScreenState extends State<InCallScreen> {
     );
   }
 
-  static const _selfSize = Size(104, 150);
+  /// The self-view is shaped like the screen: upright in portrait, lying down
+  /// in landscape, where the camera's picture is wide too.
+  static Size _selfSizeIn(Size area) =>
+      area.width > area.height ? const Size(150, 104) : const Size(104, 150);
 
   /// Top-left position of the self-view resting in [corner] of [area].
   Offset _selfCornerOffset(Alignment corner, Size area) {
     const inset = Mod.s4;
     final top = _controlsVisible ? 96.0 : inset; // under the name/timer row
-    final bottom = _controlsVisible ? 240.0 : inset; // above the control tray
+    // Above the control tray — except in landscape, where there is no height
+    // for that but the tray is centred and leaves the corners free.
+    final landscape = area.width > area.height;
+    final bottom = _controlsVisible && !landscape ? 240.0 : inset;
+    final size = _selfSizeIn(area);
     return Offset(
-      corner.x < 0 ? inset : area.width - _selfSize.width - inset,
-      corner.y < 0 ? top : area.height - _selfSize.height - bottom,
+      corner.x < 0 ? inset : area.width - size.width - inset,
+      corner.y < 0 ? top : area.height - size.height - bottom,
     );
   }
 
   Widget _floatingSelfView(AppLocalizations loc, Size area) {
+    final size = _selfSizeIn(area);
     final dragging = _selfDrag != null;
     final pos = _selfDrag ?? _selfCornerOffset(_selfCorner, area);
     Offset clamp(Offset o) => Offset(
-          o.dx.clamp(0, math.max(0, area.width - _selfSize.width)).toDouble(),
-          o.dy.clamp(0, math.max(0, area.height - _selfSize.height)).toDouble(),
+          o.dx.clamp(0, math.max(0, area.width - size.width)).toDouble(),
+          o.dy.clamp(0, math.max(0, area.height - size.height)).toDouble(),
         );
     return AnimatedPositioned(
       // Follow the finger exactly; glide only when settling into a corner or
@@ -496,7 +513,7 @@ class _InCallScreenState extends State<InCallScreen> {
           // Where a flick is heading, not just where the finger let go, picks
           // the corner: a short fast throw should land where it was thrown.
           final end = _selfDrag! + d.velocity.pixelsPerSecond * 0.15;
-          final centre = end + _selfSize.center(Offset.zero);
+          final centre = end + size.center(Offset.zero);
           setState(() {
             _selfCorner = Alignment(
               centre.dx < area.width / 2 ? -1 : 1,
@@ -506,20 +523,20 @@ class _InCallScreenState extends State<InCallScreen> {
           });
         },
         onPanCancel: () => setState(() => _selfDrag = null),
-        child: _selfView(loc),
+        child: _selfView(loc, size),
       ),
     );
   }
 
-  Widget _selfView(AppLocalizations loc) {
+  Widget _selfView(AppLocalizations loc, Size size) {
     return ValueListenableBuilder<VideoTrack?>(
       valueListenable: _localFullscreen ? livekit.remoteVideo : livekit.localVideo,
       builder: (context, track, _) => Semantics(
         button: true,
         label: loc.swapVideo,
         child: Container(
-          width: 104,
-          height: 150,
+          width: size.width,
+          height: size.height,
           decoration: BoxDecoration(
             color: _Call.bgTop,
             borderRadius: BorderRadius.circular(16),
