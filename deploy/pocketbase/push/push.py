@@ -185,19 +185,30 @@ class TokenBox:
     one re-mint between them, not one each.
     """
 
+    # How often a long-lived process (pushd) goes back to the disk cache, which
+    # is where the TTL is enforced. A token held in memory past its TTL would
+    # otherwise be used until the provider rejected it — one failed push, then
+    # a refresh, on the first call after every expiry.
+    RECHECK = 60
+
     def __init__(self, cache_name: str, ttl: int, mint):
         self._cache_name = cache_name
         self._ttl = ttl
         self._mint = mint
         self._lock = threading.Lock()
         self._token = None
+        self._checked = 0.0
 
     def get(self) -> str:
         with self._lock:
+            if self._token is not None and time.monotonic() - self._checked > self.RECHECK:
+                self._token = None
             if self._token is None:
                 self._token = cache_read(self._cache_name, self._ttl)
+                self._checked = time.monotonic()
             if self._token is None:
                 self._token = self._mint()
+                self._checked = time.monotonic()
                 cache_write(self._cache_name, self._token)
             return self._token
 
@@ -206,6 +217,7 @@ class TokenBox:
             if self._token is None or self._token == stale:
                 cache_drop(self._cache_name)
                 self._token = self._mint()
+                self._checked = time.monotonic()
                 cache_write(self._cache_name, self._token)
             return self._token
 

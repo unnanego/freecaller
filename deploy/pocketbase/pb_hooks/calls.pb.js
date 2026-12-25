@@ -306,13 +306,15 @@ onRecordUpdateRequest((e) => {
 // The job is handed over as a temp FILE, not argv (device tokens would show up
 // in `ps`) and not stdin (Cmd.stdin is a Go io.Reader that JS cannot build).
 //
-// The send runs INSIDE the request that created (or cancelled) the call — the
-// JSVM has no way to hand work to a background thread — so how long a caller
-// waits on "create call" is decided by push.py: it sends to all devices at
-// once under one overall deadline (~8s) and arms a hard self-kill a few seconds
-// after that. Nothing here needs its own timeout as long as that holds; if you
-// ever swap the helper, keep that contract.
-//
+// The send does NOT run inside the request any more. Each handler hands its job
+// to pushd (push/pushd.py, a service that stays running) and the request
+// replies at once; server logs had "create call" at 0.6–3.2 s and "accept" at
+// up to 2.3 s while the push went out inline, and the caller cannot start
+// joining the room until "create call" comes back. Only when pushd does not
+// accept the job is push.py run here, inline, as before: it sends to all
+// devices at once under one overall deadline (~8s) and arms a hard self-kill a
+// few seconds after that, which is the most a request can wait on it.
+
 // Both handlers are self-contained: no shared top-level helpers, because hook
 // callbacks run in separate goja runtimes and would not see them.
 
@@ -351,36 +353,62 @@ onRecordAfterCreateSuccess((e) => {
         })),
       }
 
-      const jobPath = "/var/lib/freecaller/job-ring-" + e.record.id + ".json"
+      // Hand the job to pushd (deploy/pocketbase/push/pushd.py), which sends it
+      // after this request has replied. Only if pushd does not take it is the
+      // push sent here, inline, the way every push used to be.
+      let handedOff = false
       try {
-        $os.writeFile(jobPath, JSON.stringify(job), 0o600)
-        const out = toString(
-          $os.cmd("python3", "/opt/freecaller/push.py", "--job", jobPath).output(),
-        )
-        console.log("ring push " + e.record.id + ": " + out)
-
-        // Prune tokens the provider says are dead, so we stop pushing to phones
-        // that no longer exist. Only unambiguous signals set this flag.
-        const parsed = JSON.parse(out)
-        ;(parsed.results || []).forEach((r) => {
-          if (r.unregistered && r.deviceId) {
-            try {
-              $app.delete($app.findRecordById("devices", r.deviceId))
-              console.log("pruned dead device " + r.deviceId)
-            } catch (err) {
-              console.log("could not prune " + r.deviceId + ": " + err)
-            }
-          }
+        const res = $http.send({
+          url: "http://127.0.0.1:8096/push",
+          method: "POST",
+          body: JSON.stringify(job),
+          headers: {
+            "Content-Type": "application/json",
+            "X-Push-Secret": toString($os.readFile("/etc/freecaller/pushd.secret")).trim(),
+          },
+          timeout: 2,
         })
+        handedOff = res.statusCode === 202
+        if (!handedOff) {
+          console.log("pushd refused ring " + e.record.id + ": HTTP " + res.statusCode)
+        }
       } catch (err) {
-        // A push failure must never roll back the call record — the caller's
-        // own ring timer and the sweep below remain the safety net.
-        console.log("ring push FAILED for " + e.record.id + ": " + err)
-      } finally {
+        console.log("pushd unreachable for ring " + e.record.id + ": " + err)
+      }
+      if (handedOff) {
+        console.log("ring " + e.record.id + " handed to pushd")
+      } else {
+        const jobPath = "/var/lib/freecaller/job-ring-" + e.record.id + ".json"
         try {
-          $os.remove(jobPath)
+          $os.writeFile(jobPath, JSON.stringify(job), 0o600)
+          const out = toString(
+            $os.cmd("python3", "/opt/freecaller/push.py", "--job", jobPath).output(),
+          )
+          console.log("ring push " + e.record.id + ": " + out)
+
+          // Prune tokens the provider says are dead, so we stop pushing to phones
+          // that no longer exist. Only unambiguous signals set this flag.
+          const parsed = JSON.parse(out)
+          ;(parsed.results || []).forEach((r) => {
+            if (r.unregistered && r.deviceId) {
+              try {
+                $app.delete($app.findRecordById("devices", r.deviceId))
+                console.log("pruned dead device " + r.deviceId)
+              } catch (err) {
+                console.log("could not prune " + r.deviceId + ": " + err)
+              }
+            }
+          })
         } catch (err) {
-          // best effort
+          // A push failure must never roll back the call record — the caller's
+          // own ring timer and the sweep below remain the safety net.
+          console.log("ring push FAILED for " + e.record.id + ": " + err)
+        } finally {
+          try {
+            $os.remove(jobPath)
+          } catch (err) {
+            // best effort
+          }
         }
       }
     }
@@ -431,20 +459,46 @@ onRecordAfterUpdateSuccess((e) => {
         })),
       }
 
-      const jobPath = "/var/lib/freecaller/job-cancel-" + e.record.id + ".json"
+      // Hand the job to pushd (deploy/pocketbase/push/pushd.py), which sends it
+      // after this request has replied. Only if pushd does not take it is the
+      // push sent here, inline, the way every push used to be.
+      let handedOff = false
       try {
-        $os.writeFile(jobPath, JSON.stringify(job), 0o600)
-        const out = toString(
-          $os.cmd("python3", "/opt/freecaller/push.py", "--job", jobPath).output(),
-        )
-        console.log("cancel push " + e.record.id + ": " + out)
+        const res = $http.send({
+          url: "http://127.0.0.1:8096/push",
+          method: "POST",
+          body: JSON.stringify(job),
+          headers: {
+            "Content-Type": "application/json",
+            "X-Push-Secret": toString($os.readFile("/etc/freecaller/pushd.secret")).trim(),
+          },
+          timeout: 2,
+        })
+        handedOff = res.statusCode === 202
+        if (!handedOff) {
+          console.log("pushd refused cancel " + e.record.id + ": HTTP " + res.statusCode)
+        }
       } catch (err) {
-        console.log("cancel push FAILED for " + e.record.id + ": " + err)
-      } finally {
+        console.log("pushd unreachable for cancel " + e.record.id + ": " + err)
+      }
+      if (handedOff) {
+        console.log("cancel " + e.record.id + " handed to pushd")
+      } else {
+        const jobPath = "/var/lib/freecaller/job-cancel-" + e.record.id + ".json"
         try {
-          $os.remove(jobPath)
+          $os.writeFile(jobPath, JSON.stringify(job), 0o600)
+          const out = toString(
+            $os.cmd("python3", "/opt/freecaller/push.py", "--job", jobPath).output(),
+          )
+          console.log("cancel push " + e.record.id + ": " + out)
         } catch (err) {
-          // best effort
+          console.log("cancel push FAILED for " + e.record.id + ": " + err)
+        } finally {
+          try {
+            $os.remove(jobPath)
+          } catch (err) {
+            // best effort
+          }
         }
       }
     }
@@ -507,20 +561,46 @@ onRecordAfterUpdateSuccess((e) => {
         })),
       }
 
-      const jobPath = "/var/lib/freecaller/job-elsewhere-" + e.record.id + ".json"
+      // Hand the job to pushd (deploy/pocketbase/push/pushd.py), which sends it
+      // after this request has replied. Only if pushd does not take it is the
+      // push sent here, inline, the way every push used to be.
+      let handedOff = false
       try {
-        $os.writeFile(jobPath, JSON.stringify(job), 0o600)
-        const out = toString(
-          $os.cmd("python3", "/opt/freecaller/push.py", "--job", jobPath).output(),
-        )
-        console.log("answered-elsewhere push " + e.record.id + ": " + out)
+        const res = $http.send({
+          url: "http://127.0.0.1:8096/push",
+          method: "POST",
+          body: JSON.stringify(job),
+          headers: {
+            "Content-Type": "application/json",
+            "X-Push-Secret": toString($os.readFile("/etc/freecaller/pushd.secret")).trim(),
+          },
+          timeout: 2,
+        })
+        handedOff = res.statusCode === 202
+        if (!handedOff) {
+          console.log("pushd refused answered-elsewhere " + e.record.id + ": HTTP " + res.statusCode)
+        }
       } catch (err) {
-        console.log("answered-elsewhere push FAILED for " + e.record.id + ": " + err)
-      } finally {
+        console.log("pushd unreachable for answered-elsewhere " + e.record.id + ": " + err)
+      }
+      if (handedOff) {
+        console.log("answered-elsewhere " + e.record.id + " handed to pushd")
+      } else {
+        const jobPath = "/var/lib/freecaller/job-elsewhere-" + e.record.id + ".json"
         try {
-          $os.remove(jobPath)
+          $os.writeFile(jobPath, JSON.stringify(job), 0o600)
+          const out = toString(
+            $os.cmd("python3", "/opt/freecaller/push.py", "--job", jobPath).output(),
+          )
+          console.log("answered-elsewhere push " + e.record.id + ": " + out)
         } catch (err) {
-          // best effort
+          console.log("answered-elsewhere push FAILED for " + e.record.id + ": " + err)
+        } finally {
+          try {
+            $os.remove(jobPath)
+          } catch (err) {
+            // best effort
+          }
         }
       }
     }

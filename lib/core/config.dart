@@ -16,6 +16,15 @@ abstract final class Config {
   /// land in time to matter, and the sweep closes the record server-side.
   static const teardownWriteTimeout = Duration(seconds: 5);
 
+  /// Ceiling on fetching a room token. The server answers in ~50 ms; a request
+  /// still open after this is on a dead network, and waiting on it held the
+  /// call on «Соединение…» with nothing to end it.
+  static const roomTokenTimeout = Duration(seconds: 10);
+
+  /// How long mic changes wait for the mic publish the room join starts (see
+  /// LiveKitService.connect) before going to the SDK directly again.
+  static const joinMicPublishTimeout = Duration(seconds: 10);
+
   /// An interruption shorter than this is never shown. The peer leaving the
   /// room on an ordinary hangup looks like one for the moment it takes the call
   /// record to catch up.

@@ -76,7 +76,7 @@ fi
 # Compiled into a throwaway directory so the repo does not grow __pycache__.
 PYC_DIR="$(mktemp -d)"
 trap 'rm -rf "$PYC_DIR"' EXIT
-for f in push/push.py livekit/livekit_token.py; do
+for f in push/push.py push/pushd.py livekit/livekit_token.py; do
   python3 - "$f" "$PYC_DIR/$(basename "$f").pyc" <<'PYCHECK' || { echo "    PYTHON ERROR in $f — nothing was deployed" >&2; exit 1; }
 import py_compile, sys
 py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)
@@ -123,7 +123,33 @@ scp verify.sh configure-mail.sh configure-ratelimits.sh "$HOST:$REMOTE_DIR/"
 # The senders live outside pb_data because the hooks shell out to them by
 # absolute path (and $os.cmd children inherit the systemd sandbox).
 echo "==> copying push/livekit helpers to $HOST:$HELPER_DIR"
-scp push/push.py livekit/livekit_token.py "$HOST:$HELPER_DIR/"
+scp push/push.py push/pushd.py livekit/livekit_token.py "$HOST:$HELPER_DIR/"
+
+# pushd sends the pushes the hooks hand it (push/pushd.py). It shares a secret
+# with the hooks; generate it once, never overwrite it. Restarted BEFORE
+# PocketBase, so the new hooks find the new sender. If it does not come up the
+# hooks fall back to sending inline, so this is not fatal — but say so.
+echo "==> installing and restarting pushd"
+scp pushd.service "$HOST:/etc/systemd/system/pushd.service"
+ssh "$HOST" 'set -e
+  if [ ! -s /etc/freecaller/pushd.secret ]; then
+    umask 027
+    openssl rand -hex 32 > /etc/freecaller/pushd.secret
+    chown root:pocketbase /etc/freecaller/pushd.secret
+    chmod 640 /etc/freecaller/pushd.secret
+    echo "    generated /etc/freecaller/pushd.secret"
+  fi
+  systemctl daemon-reload
+  systemctl enable --quiet pushd
+  systemctl restart pushd
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    if curl -sf -m 2 http://127.0.0.1:8096/health >/dev/null; then
+      echo "    pushd healthy"; exit 0
+    fi
+    sleep 1
+  done
+  echo "    WARNING: pushd is not answering — pushes will be sent inline"
+  journalctl -u pushd -n 20 --no-pager'
 
 echo "==> restarting pocketbase"
 ssh "$HOST" 'systemctl restart pocketbase'
