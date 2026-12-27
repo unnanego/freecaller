@@ -76,7 +76,8 @@ class CallKitCallUi implements CallUi {
         // object from this one — so this is where we learn the call exists.
         // Without it [end] has nothing to end (see [_pluginCalls]).
         if (Platform.isAndroid) _pluginCalls.add(callKitParams.id);
-        _emit(CallUiEvent(CallUiEventType.accept, callId: callKitParams.id));
+        _emit(CallUiEvent(CallUiEventType.accept,
+            callId: callKitParams.id, call: _display(callKitParams)));
       case CallEventActionCallDecline(:final callKitParams):
         _pluginCalls.remove(callKitParams.id);
         if (_swallowEcho(callKitParams.id)) return;
@@ -121,6 +122,20 @@ class CallKitCallUi implements CallUi {
     }
   }
 
+  CallDisplay _display(CallKitParams call) => CallDisplay(
+        callId: call.id,
+        peerUid: call.extra?['callerId'] as String? ?? '',
+        peerName: call.nameCaller ?? '',
+        peerPhone: call.handle ?? '',
+        // iOS rings voice calls as video too (AppDelegate), and says which it
+        // really is on the side.
+        isVideo: call.extra?['video'] as bool? ?? call.type == 1,
+        // The plugin records this when the user answers (Android:
+        // addCall(..., isAccepted = true)). It is how a cold-started engine
+        // learns that an answer it never saw has already happened.
+        accepted: call.isAccepted,
+      );
+
   CallKitParams _params(CallDisplay call, String name) => CallKitParams(
         id: call.callId,
         nameCaller: name,
@@ -130,6 +145,7 @@ class CallKitCallUi implements CallUi {
         // the same for calls that arrive by push.
         handle: call.peerPhone.isEmpty ? call.peerUid : call.peerPhone,
         type: call.isVideo ? 1 : 0,
+        extra: {'callerId': call.peerUid},
         duration: Config.ringTimeout.inMilliseconds,
         android: const AndroidParams(
           isCustomNotification: false,
@@ -270,21 +286,7 @@ class CallKitCallUi implements CallUi {
     if (Platform.isAndroid) {
       _pluginCalls.addAll(calls.map((call) => call.id));
     }
-    return [
-      for (final call in calls)
-        CallDisplay(
-          callId: call.id,
-          peerName: call.nameCaller ?? '',
-          peerPhone: call.handle ?? '',
-          // iOS rings voice calls as video too (AppDelegate), and says which
-          // it really is on the side.
-          isVideo: call.extra?['video'] as bool? ?? call.type == 1,
-          // The plugin records this when the user answers (Android:
-          // addCall(..., isAccepted = true)). It is how a cold-started engine
-          // learns that an answer it never saw has already happened.
-          accepted: call.isAccepted,
-        ),
-    ];
+    return [for (final call in calls) _display(call)];
   }
 
   @override

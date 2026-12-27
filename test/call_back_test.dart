@@ -41,6 +41,18 @@ void main() {
     expect(request.resolve([mom], [call(video: true)])?.video, true);
   });
 
+  test('the video button of the iPhone\'s call screen', () {
+    bool pressed(OutgoingCallRequest r, {String phone = '+79991234567'}) =>
+        r.isVideoButtonFor(uid: 'mom', phone: phone);
+    expect(pressed(const OutgoingCallRequest(handle: '+7 999 1234567', video: true)), isTrue);
+    expect(pressed(const OutgoingCallRequest(handle: 'mom', video: true), phone: ''), isTrue);
+    // Not for a voice call, somebody else, or when only iOS thinks it is video.
+    expect(pressed(const OutgoingCallRequest(handle: 'mom', video: false)), isFalse);
+    expect(pressed(const OutgoingCallRequest(handle: '+100', video: true)), isFalse);
+    expect(pressed(const OutgoingCallRequest(handle: 'mom', video: true, sure: false)), isFalse);
+    expect(pressed(const OutgoingCallRequest(contactUid: 'dad', video: true)), isFalse);
+  });
+
   test('Siri video calls stay video; strangers resolve to nobody', () {
     expect(
         const OutgoingCallRequest(contactUid: 'mom', video: true).resolve([mom], const [])?.video,

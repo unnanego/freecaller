@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
+import '../../data/saved_pictures.dart';
+
 /// The "Modernist" design system: flat and architectural — near-mono red on
 /// off-white, Archivo throughout, zero corner radius, strong 2px rules.
 /// Single source of truth for tokens; see design_handoff_caller_app/.
@@ -183,14 +185,14 @@ class InitialsTile extends StatelessWidget {
       decoration: BoxDecoration(border: Border.all(color: Mod.divider, width: 2)),
       child: imageUrl.isEmpty
           ? initials
-          : Image.network(
-              imageUrl,
+          : Image(
+              image: SavedPicture(imageUrl),
               width: size,
               height: size,
               fit: BoxFit.cover,
               gaplessPlayback: true,
-              loadingBuilder: (_, child, progress) =>
-                  progress == null ? child : initials,
+              frameBuilder: (_, child, frame, now) =>
+                  now || frame != null ? child : initials,
               errorBuilder: (_, _, _) => initials,
             ),
     );

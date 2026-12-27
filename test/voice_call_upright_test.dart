@@ -19,6 +19,8 @@ class _Engine extends ChangeNotifier implements CallEngine {
   CallSession? get session => CallSession(
       callId: 'c', peerUid: 'p', peerName: 'Peer', peerPhone: '', outgoing: true, isVideo: video);
   @override
+  bool get answering => false;
+  @override
   bool get muted => false;
   @override
   bool get reconnecting => false;

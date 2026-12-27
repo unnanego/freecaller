@@ -10,6 +10,7 @@ import 'package:proximity_sensor/proximity_sensor.dart';
 
 import '../data/contact_discovery.dart';
 import '../data/models.dart';
+import '../data/saved_pictures.dart';
 import '../services/call_engine.dart';
 import '../services/call_locks.dart';
 import '../services/livekit_service.dart';
@@ -238,15 +239,17 @@ class _InCallScreenState extends State<InCallScreen> {
     // (959x674) and tablets have the room either way up, and upright may be
     // sideways there.
     _syncUpright(!isVideo && MediaQuery.sizeOf(context).shortestSide < 600);
-    final dialing = engine.phase == EnginePhase.dialing;
+    final dialing = engine.phase == EnginePhase.dialing && !engine.answering;
     // Full spoken status for VoiceOver; the visual pieces are decoration.
     final reconnecting = engine.reconnecting;
     final spoken = dialing
         ? loc.dialing(name)
-        : reconnecting
-            ? loc.reconnecting
-            : loc.inCallWith(name);
-    final sub = dialing
+        : engine.answering
+            ? '$name. ${loc.connecting}'
+            : reconnecting
+                ? loc.reconnecting
+                : loc.inCallWith(name);
+    final sub = dialing || engine.answering
         ? loc.connecting
         : reconnecting
             ? loc.reconnecting
@@ -356,7 +359,8 @@ class _InCallScreenState extends State<InCallScreen> {
               ),
               _tray([
                 _muteButton(loc),
-                _speakerButton(loc),
+                // The route is chosen when the call comes up (prepareRoute).
+                if (!engine.answering) _speakerButton(loc),
                 // Mode switch only works once connected — hide it while ringing.
                 if (engine.phase == EnginePhase.inCall) _videoModeButton(loc),
               ]),
@@ -794,14 +798,14 @@ class _Avatar extends StatelessWidget {
       child: imageUrl.isEmpty
           ? initials
           : ClipOval(
-              child: Image.network(
-                imageUrl,
+              child: Image(
+                image: SavedPicture(imageUrl),
                 width: size,
                 height: size,
                 fit: BoxFit.cover,
                 gaplessPlayback: true,
-                loadingBuilder: (_, child, progress) =>
-                    progress == null ? child : initials,
+                frameBuilder: (_, child, frame, now) =>
+                    now || frame != null ? child : initials,
                 errorBuilder: (_, _, _) => initials,
               ),
             ),

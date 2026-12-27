@@ -11,6 +11,7 @@ import 'core/log.dart';
 import 'data/call_repo.dart';
 import 'data/contact_discovery.dart';
 import 'data/models.dart';
+import 'data/saved_pictures.dart';
 import 'data/user_repo.dart';
 import 'services/auth_service.dart';
 import 'services/call_engine.dart';
@@ -107,6 +108,10 @@ class SignedInShell extends StatefulWidget {
 
 class _SignedInShellState extends State<SignedInShell> with WidgetsBindingObserver {
   CallEngine? _engine;
+
+  /// The engine while it starts, which is when a call answered before the app
+  /// was running is picked up. Kept so that call has its screen meanwhile.
+  CallEngine? _startingEngine;
   UserProfile? _profile;
   /// Roster relation: who the admin/invites linked this account to.
   List<Contact> _contacts = const [];
@@ -116,6 +121,10 @@ class _SignedInShellState extends State<SignedInShell> with WidgetsBindingObserv
   List<CallDoc> _recents = const [];
   final _recentsLoaded = Completer<void>();
   ContactNames _names = ContactNames.empty;
+
+  /// Whose picture is where, as of the last launch: shown until the server has
+  /// answered.
+  Map<String, String> _savedAvatars = const {};
   String? _signInEmail;
   bool _bootstrapFailed = false;
   CallOutcome _announcedOutcome = CallOutcome.none;
@@ -137,6 +146,7 @@ class _SignedInShellState extends State<SignedInShell> with WidgetsBindingObserv
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _loadAvatars();
     _bootstrap();
   }
 
@@ -190,8 +200,31 @@ class _SignedInShellState extends State<SignedInShell> with WidgetsBindingObserv
     _syncSiriContacts(); // re-teach Siri with the device names once we have them
   }
 
+  void _keepAvatars(Future<void> work) => work
+      .catchError((Object e) => log('keeping avatars failed', error: e));
+
   void _keepNames(Future<void> work) => work
       .catchError((Object e) => log('keeping contact names failed', error: e));
+
+  Future<void> _loadAvatars() async {
+    final saved = await SavedPictures.addresses();
+    if (!mounted) return;
+    setState(() => _savedAvatars = saved);
+    for (final url in saved.values) {
+      SavedPicture(url).warm();
+    }
+  }
+
+  /// Everyone's picture by uid, from either source: the roster relation and
+  /// address-book discovery. What the server says now wins over what was saved,
+  /// also when that is "no picture any more".
+  Map<String, String> _avatarUrls() {
+    final urls = {..._savedAvatars};
+    for (final c in [..._contacts, ..._discovered]) {
+      urls[c.uid] = c.avatarUrl;
+    }
+    return urls..removeWhere((_, url) => url.isEmpty);
+  }
 
   /// Hand everyone callable to Siri/the Intents extension, under the names they
   /// are saved as in the device address book, so «Позвони Mom» resolves.
@@ -221,6 +254,7 @@ class _SignedInShellState extends State<SignedInShell> with WidgetsBindingObserv
       },
     );
     _syncRecents(); // the same names
+    _keepAvatars(SavedPictures.saveAddresses(_avatarUrls()));
   }
 
   /// The call history for the car's screen, worded as on the phone's own.
@@ -295,10 +329,12 @@ class _SignedInShellState extends State<SignedInShell> with WidgetsBindingObserv
       myPhone: profile.phone,
     );
     engine.addListener(_onEngineChanged);
+    _startingEngine = engine;
     try {
       await engine.init();
     } finally {
       _bootstrapping = false;
+      _startingEngine = null;
     }
 
     // Show the home screen as soon as the engine is ready — the steps below
@@ -355,6 +391,14 @@ class _SignedInShellState extends State<SignedInShell> with WidgetsBindingObserv
     });
 
     _siriSub = _s.intents.startCallRequests.listen((request) async {
+      final current = _engine;
+      final session = current?.session;
+      if (current != null && session != null) {
+        if (request.isVideoButtonFor(uid: session.peerUid, phone: session.peerPhone)) {
+          current.turnOnVideo();
+        }
+        return; // one call at a time
+      }
       // Tapped in the Phone app, which may have started us just now: the
       // history says who called and whether it was video, so give it a moment.
       if (request.handle.isNotEmpty) {
@@ -415,6 +459,8 @@ class _SignedInShellState extends State<SignedInShell> with WidgetsBindingObserv
   /// next account has never heard of.
   void _forgetSiriContacts() {
     _keepNames(ContactNames.forgetSaved());
+    _savedAvatars = const {};
+    _keepAvatars(SavedPictures.forget());
     try {
       _s.intents.syncContacts(const []);
       _s.intents.syncRecents(const []);
@@ -501,8 +547,12 @@ class _SignedInShellState extends State<SignedInShell> with WidgetsBindingObserv
 
   @override
   Widget build(BuildContext context) {
-    final engine = _engine;
-    if (engine == null) {
+    final engine = _engine ?? _startingEngine;
+    final onCall = engine != null &&
+        (engine.answering ||
+            engine.phase == EnginePhase.dialing ||
+            engine.phase == EnginePhase.inCall);
+    if (_engine == null && !onCall) {
       if (_bootstrapFailed) {
         return _LoadError(
           onRetry: _retryBootstrap,
@@ -511,15 +561,10 @@ class _SignedInShellState extends State<SignedInShell> with WidgetsBindingObserv
       }
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
-    // Everyone we know a picture for, from either source: the roster relation
-    // and address-book discovery. Names come from the phone's address book, but
-    // a picture is the person's own — so this is keyed by uid and shared by
-    // every screen that shows one.
-    final avatars = PeerAvatars({
-      for (final c in [..._contacts, ..._discovered])
-        if (c.avatarUrl.isNotEmpty) c.uid: c.avatarUrl,
-    });
-    if (engine.phase == EnginePhase.dialing || engine.phase == EnginePhase.inCall) {
+    // Names come from the phone's address book, but a picture is the person's
+    // own — so this is keyed by uid and shared by every screen that shows one.
+    final avatars = PeerAvatars(_avatarUrls());
+    if (onCall) {
       return InCallScreen(
         engine: engine,
         livekit: _s.livekit,

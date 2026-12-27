@@ -7,6 +7,7 @@ class OutgoingCallRequest {
     this.contactUid = '',
     this.handle = '',
     required this.video,
+    this.sure = true,
   });
 
   /// Who to call. Empty when only [handle] is known.
@@ -16,6 +17,19 @@ class OutgoingCallRequest {
   /// under. A phone number, or a uid where we had no number.
   final String handle;
   final bool video;
+
+  /// Whether [video] is certainly the user's own wish, rather than iOS going by
+  /// a voice call we reported to it as video.
+  final bool sure;
+
+  /// The video button on the iPhone's own call screen: it arrives as a request
+  /// to call the person we are talking to.
+  bool isVideoButtonFor({required String uid, required String phone}) =>
+      video &&
+      sure &&
+      (contactUid.isNotEmpty
+          ? contactUid == uid
+          : handle.isNotEmpty && (handle == uid || _sameNumber(phone, handle)));
 
   /// Who this is among the people we know, and whether to call with video.
   /// Null if it is nobody.

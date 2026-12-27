@@ -55,10 +55,14 @@ enum CallUiEventType {
 }
 
 class CallUiEvent {
-  const CallUiEvent(this.type, {this.callId, this.extra});
+  const CallUiEvent(this.type, {this.callId, this.call, this.extra});
 
   final CallUiEventType type;
   final String? callId;
+
+  /// On [CallUiEventType.accept]: the call as the ring showed it, so the call
+  /// screen can come up before the server has been asked about it.
+  final CallDisplay? call;
   final Map<String, dynamic>? extra;
 }
 

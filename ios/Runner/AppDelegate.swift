@@ -195,10 +195,21 @@ import livekit_client
   /// `false` when the activity is not a request for a call.
   @discardableResult
   func handleStartCall(_ activity: NSUserActivity) -> Bool {
-    guard let intent = activity.interaction?.intent as? INStartCallIntent,
-      let person = intent.contacts?.first
-    else { return false }
-    let video = intent.callCapability == .videoCall
+    let person: INPerson
+    let video: Bool
+    switch activity.interaction?.intent {
+    case let intent as INStartCallIntent:
+      guard let first = intent.contacts?.first else { return false }
+      person = first
+      video = intent.callCapability == .videoCall
+    case let intent as INStartVideoCallIntent:  // the older form of the same
+      guard let first = intent.contacts?.first else { return false }
+      person = first
+      video = true
+    default:
+      return false
+    }
+    NSLog("Freecaller: asked for a call, video=\(video) voicePosedAsVideo=\(voicePosedAsVideo)")
     if let uid = person.customIdentifier, !uid.isEmpty {
       // Siri: the extension resolved the name to one of our people.
       startCall(["contactUid": uid, "video": video])
@@ -208,9 +219,15 @@ import livekit_client
     // recorded by older versions carry it encrypted (see normalHandle).
     guard var handle = person.personHandle?.value, !handle.isEmpty else { return false }
     if let old = handle.getDecryptHandle()["handle"] as? String, !old.isEmpty { handle = old }
-    startCall(["handle": handle, "video": video])
+    // `sure`: the user pressed a video button. See voicePosedAsVideo.
+    startCall(["handle": handle, "video": video, "sure": !voicePosedAsVideo])
     return true
   }
+
+  /// The current call is a voice call that iOS was told is video (see the push
+  /// handler). iOS may then ask for video by itself, and nobody's camera is to
+  /// be switched on by that.
+  private var voicePosedAsVideo = false
 
   func startCall(_ args: [String: Any]) {
     if dartReady {
@@ -363,6 +380,7 @@ import livekit_client
     // stored data for a call in progress and the audio session are left alone;
     // the details are on reportAndEndCall.
     if isCancel {
+      voicePosedAsVideo = false
       plugin.reportAndEndCall(
         uuid: uuid, callerName: callerName ?? appName, appName: appName,
         reason: .remoteEnded, completion: completion)
@@ -370,6 +388,8 @@ import livekit_client
     }
 
     let isVideo = (payloadDict["video"] as? String) == "true"
+    let reportAsVideo = isVideo || !canAnswerWithoutUnlocking
+    voicePosedAsVideo = reportAsVideo && !isVideo
     // What the Phone app files the call under, and hands back when it is tapped
     // there. Same as _params in call_ui_callkit.dart.
     let phone = payloadDict["callerPhone"] as? String ?? ""
@@ -388,8 +408,8 @@ import livekit_client
       // costs a Face ID or passcode prompt, so there a voice call is reported
       // as what it is. The real voice/video mode (and audio routing below)
       // still comes from the call doc.
-      "type": isVideo || !canAnswerWithoutUnlocking ? 1 : 0,
-      "extra": ["video": isVideo],
+      "type": reportAsVideo ? 1 : 0,
+      "extra": ["video": isVideo, "callerId": payloadDict["callerId"] as? String ?? ""],
       // Longer than the caller waits (45 s, counted from a little later than
       // this ring started), so that it is their cancel push that ends the ring.
       // At 45 s here the ring was gone when the cancel came, and Apple's rule
@@ -440,6 +460,7 @@ import livekit_client
     session.audioSessionDidDeactivate(audioSession)
     session.isAudioEnabled = false
     allowSoundEngine(false)
+    voicePosedAsVideo = false
   }
 
   /// Starting or stopping the engine takes a moment, so not on the main thread;

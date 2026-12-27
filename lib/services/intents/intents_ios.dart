@@ -43,6 +43,7 @@ class IosIntentsBridge implements IntentsBridge {
       contactUid: uid,
       handle: handle,
       video: args?['video'] == true,
+      sure: args?['sure'] != false,
     ));
   }
 

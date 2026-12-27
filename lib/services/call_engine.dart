@@ -77,7 +77,42 @@ class CallEngine extends ChangeNotifier {
   DateTime? _connectedAt;
 
   EnginePhase get phase => _phase;
-  CallSession? get session => _session;
+
+  /// The call to show: the one being answered, or else the current one.
+  CallSession? get session {
+    final answering = _answering;
+    return answering == null || _session?.callId == answering.callId
+        ? _session
+        : answering;
+  }
+
+  /// The user has answered and the call is not up yet. Two round trips to the
+  /// server fit in here, and until this existed they were spent showing the
+  /// home screen to someone who had just picked up.
+  bool get answering =>
+      _answering != null &&
+      !(_phase == EnginePhase.inCall && _session?.callId == _answering!.callId);
+
+  /// What the ring said about the call being answered.
+  CallSession? _answering;
+
+  void _setAnswering(String callId, CallDisplay? ring) {
+    _answering = CallSession(
+      callId: callId,
+      peerUid: ring?.peerUid ?? '',
+      peerName: ring?.peerName ?? '',
+      peerPhone: ring?.peerPhone ?? '',
+      outgoing: false,
+      isVideo: ring?.isVideo ?? false,
+    );
+    notifyListeners();
+  }
+
+  void _clearAnswering(String callId) {
+    if (_answering?.callId != callId) return;
+    _answering = null;
+    notifyListeners();
+  }
   CallOutcome get lastOutcome => _lastOutcome;
   bool get muted => _muted;
 
@@ -151,7 +186,10 @@ class CallEngine extends ChangeNotifier {
     try {
       for (final active in await _callUi.activeCalls()) {
         try {
+          if (active.accepted) _setAnswering(active.callId, active);
           final doc = await _calls.getCall(active.callId);
+          // Hung up on the call screen meanwhile; that has been dealt with.
+          if (active.accepted && _answering?.callId != active.callId) continue;
           final live = doc != null &&
               (doc.state == CallState.ringing || doc.state == CallState.accepted);
           if (!live) {
@@ -180,7 +218,7 @@ class CallEngine extends ChangeNotifier {
               log('cold start: completing native accept of ${doc.callId}');
               // Hand over the record just read: _accept would otherwise read
               // it again, one more round trip before the answer is written.
-              await _accept(doc.callId, known: doc);
+              await _accept(doc.callId, known: doc, ring: active);
             } else {
               _adoptIncoming(doc);
             }
@@ -203,6 +241,8 @@ class CallEngine extends ChangeNotifier {
               await _callUi.end(active.callId, EndReason.failed);
             } catch (_) {}
           }
+        } finally {
+          _clearAnswering(active.callId);
         }
       }
     } catch (e) {
@@ -443,6 +483,7 @@ class CallEngine extends ChangeNotifier {
   /// so write `declined` by callId directly rather than requiring `incoming`
   /// phase — otherwise the caller never learns and keeps ringing.
   Future<void> _decline(String callId) async {
+    _clearAnswering(callId);
     if (_phase == EnginePhase.incoming && _session?.callId == callId) {
       await _teardown(CallOutcome.none, writeState: CallState.declined);
       return;
@@ -478,8 +519,8 @@ class CallEngine extends ChangeNotifier {
   }
 
   /// [known] is the call record when the caller has just read it, to save
-  /// reading it again.
-  Future<void> _accept(String callId, {CallDoc? known}) async {
+  /// reading it again; [ring] is the call as the native ring showed it.
+  Future<void> _accept(String callId, {CallDoc? known, CallDisplay? ring}) async {
     // The native call UI delivers 'accept' more than once. Joining the
     // LiveKit room a second time with the same identity kicks the first
     // session (DisconnectReason.duplicateIdentity), ending the call — so
@@ -488,6 +529,7 @@ class CallEngine extends ChangeNotifier {
       return;
     }
     _accepting = true;
+    _setAnswering(callId, ring);
     // Which terminal state is even legal below depends on how far we got: the
     // server rejects ended-from-ringing, so a failure BEFORE the accept landed
     // has to be written as `declined` instead.
@@ -523,9 +565,11 @@ class CallEngine extends ChangeNotifier {
           writeState: _ownedTerminalState(_phase),
           endNativeCall: false,
         );
+        if (_answering?.callId != callId) return; // hung up meanwhile
       }
       if (_session?.callId != callId) {
         final doc = known?.callId == callId ? known : await _calls.getCall(callId);
+        if (_answering?.callId != callId) return; // hung up meanwhile
         if (doc == null || doc.calleeId != _myUid) {
           await _endUnadoptedNativeCall(callId);
           return;
@@ -572,6 +616,7 @@ class CallEngine extends ChangeNotifier {
       }
     } finally {
       _accepting = false;
+      _clearAnswering(callId);
     }
   }
 
@@ -589,6 +634,7 @@ class CallEngine extends ChangeNotifier {
     // Show the call screen immediately on answer; the LiveKit connect below
     // takes ~1-2s and shouldn't leave the user staring at the ringing UI.
     _livekit.prepareRoute(video: _session?.isVideo ?? false);
+    _joining = callId;
     _setPhase(EnginePhase.inCall);
     // Both are local platform calls with nothing between them, so together:
     // the Wi-Fi/CPU locks, and — same reason as the outgoing side — clearing a
@@ -601,6 +647,12 @@ class CallEngine extends ChangeNotifier {
     await _enableMediaWhenReady();
     if (!_owns(callId)) return;
     await _callUi.reportConnected(callId);
+    if (!_owns(callId)) return;
+    _joining = null;
+    if (_videoWantedFor == callId) {
+      _videoWantedFor = null;
+      await turnOnVideo();
+    }
   }
 
   // ---------------------------------------------------------------- shared
@@ -618,6 +670,11 @@ class CallEngine extends ChangeNotifier {
       };
 
   Future<void> hangUp() async {
+    // Answered a moment ago and not adopted yet: any session is an older call.
+    final answering = _answering;
+    if (answering != null && _session?.callId != answering.callId) {
+      return _decline(answering.callId);
+    }
     switch (_phase) {
       case EnginePhase.dialing:
         await _teardown(CallOutcome.none,
@@ -638,7 +695,7 @@ class CallEngine extends ChangeNotifier {
     final callId = event.callId;
     switch (event.type) {
       case CallUiEventType.accept:
-        if (callId != null) _accept(callId);
+        if (callId != null) _accept(callId, ring: event.call);
       case CallUiEventType.decline:
         if (callId != null) _decline(callId);
       case CallUiEventType.ended:
@@ -733,6 +790,24 @@ class CallEngine extends ChangeNotifier {
       log('setVideo write failed', error: e);
     }
   }
+
+  /// The user pressed video on the iPhone's own call screen. Unlike the button
+  /// in the app it can be pressed before we have joined the call; then it is
+  /// done as soon as we have.
+  Future<void> turnOnVideo() async {
+    final s = session;
+    if (s == null || s.outgoing && _phase == EnginePhase.dialing) return;
+    if (answering || _joining == s.callId) {
+      _videoWantedFor = s.callId;
+    } else if (!s.isVideo) {
+      await setVideo(true);
+    } else if (_cameraOff) {
+      await toggleCamera(); // they turned video on; now we join in
+    }
+  }
+
+  String? _videoWantedFor;
+  String? _joining;
 
   /// Apply a voice/video mode locally: camera on/off, audio route, session+UI.
   ///
@@ -990,6 +1065,9 @@ class CallEngine extends ChangeNotifier {
     // Fire-and-forget: it self-delays for the session to settle, so awaiting it
     // would just hold the call screen open a beat longer.
     if (wasConnected) unawaited(_sounds.playEnded());
+    if (_answering?.callId == session?.callId) _answering = null;
+    _joining = null;
+    _videoWantedFor = null;
     _session = null;
     _lastOutcome = outcome;
     _muted = false;
