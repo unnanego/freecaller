@@ -62,6 +62,15 @@ class CallLocks {
     }
   }
 
+  /// iOS only: the tone a caller hears while waiting. See CallSounds.
+  Future<void> setRingback(bool on) async {
+    try {
+      await _channel.invokeMethod<void>('ringback', {'on': on});
+    } catch (e) {
+      log('native ringback($on) failed', error: e);
+    }
+  }
+
   Future<void> _invoke(String method) async {
     if (defaultTargetPlatform != TargetPlatform.android) return;
     try {

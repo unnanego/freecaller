@@ -1,6 +1,8 @@
 import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter/foundation.dart';
 
 import '../core/log.dart';
+import 'call_locks.dart';
 
 /// Call tones: an outgoing ringback loop while we wait for the callee to answer,
 /// and a short cue when a call ends.
@@ -15,6 +17,12 @@ class CallSounds {
   final AudioPlayer _effect = AudioPlayer();
   bool _speaker = false;
   bool _ringbackActive = false;
+
+  /// On iOS the ringback is played natively (AppDelegate.setRingback): there
+  /// audioplayers sets the category of the one audio session the call itself is
+  /// using. It follows the call's own route, speaker button included.
+  final CallLocks _native = CallLocks();
+  bool get _isIOS => defaultTargetPlatform == TargetPlatform.iOS;
 
   AudioContext _context() => AudioContext(
         iOS: AudioContextIOS(
@@ -77,6 +85,7 @@ class CallSounds {
   Future<void> startRingback() async {
     _speaker = false;
     _ringbackActive = true;
+    if (_isIOS) return _native.setRingback(true);
     await _applyContext();
     try {
       await _ringback.setReleaseMode(ReleaseMode.loop);
@@ -93,6 +102,7 @@ class CallSounds {
 
   Future<void> stopRingback() async {
     _ringbackActive = false;
+    if (_isIOS) return _native.setRingback(false);
     try {
       await _ringback.stop();
     } catch (_) {}
@@ -104,7 +114,7 @@ class CallSounds {
   Future<void> setSpeaker(bool on) async {
     if (_speaker == on) return;
     _speaker = on;
-    if (!_ringbackActive) return;
+    if (!_ringbackActive || _isIOS) return;
     await _applyContext();
     // Restart the loop so the new route takes effect immediately.
     try {

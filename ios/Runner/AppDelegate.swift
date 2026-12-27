@@ -40,6 +40,8 @@ import livekit_client
     // then calls `soundEngineCreated`, which is what puts this into effect.
     LiveKitPlugin.setEngineAvailability(isInputAvailable: false, isOutputAvailable: false)
 
+    CallSoundLog.start()
+
     // Before PushKit is armed, not after: a VoIP push can launch the app in the
     // background with no Flutter engine — and so no registered plugin — and the
     // push handler below must still be able to report the call. The plugin
@@ -125,6 +127,9 @@ import livekit_client
         // the lock screen can be what started the app.
         guard let self else { return result(false) }
         self.allowSoundEngine(self.callAudioActive) { result($0) }
+      case "ringback":
+        self?.setRingback((call.arguments as? [String: Any])?["on"] as? Bool ?? false)
+        result(nil)
       case "setSpeaker":
         let on = (call.arguments as? [String: Any])?["on"] as? Bool ?? false
         result(AppDelegate.setSpeaker(on))
@@ -470,14 +475,112 @@ import livekit_client
   /// Whether CallKit's audio is ours to use right now. Main thread only.
   private var callAudioActive = false
 
+  // MARK: - Ringing tone of an outgoing call
+
+  /// Played here and not by the audioplayers plugin, which cannot play anything
+  /// without setting the audio session's category first. That replaced what
+  /// CallKit and LiveKit had set up for the call with a session that mixes with
+  /// others, under a running call; suspected of the calls placed in CarPlay
+  /// whose microphone sent only silence (2026-12-27). AVAudioPlayer plays into
+  /// the session as it is, and goes wherever the call goes.
+  private var ringback: AVAudioPlayer?
+  private var ringbackWanted = false
+
+  private func setRingback(_ on: Bool) {
+    ringbackWanted = on
+    if on { CallSoundLog.add("ringback wanted, call audio active=\(callAudioActive)") }
+    updateRingback()
+  }
+
+  /// Never before CallKit has handed the audio over: playing would activate it.
+  private func updateRingback() {
+    guard ringbackWanted, callAudioActive else {
+      ringback?.stop()
+      ringback = nil
+      return
+    }
+    if ringback != nil { return }
+    let key = FlutterDartProject.lookupKey(forAsset: "assets/sounds/ringback.wav")
+    guard let path = Bundle.main.path(forResource: key, ofType: nil),
+      let player = try? AVAudioPlayer(contentsOf: URL(fileURLWithPath: path))
+    else {
+      CallSoundLog.add("ringback: cannot open the tone")
+      return
+    }
+    player.numberOfLoops = -1
+    ringback = player
+    let playing = player.play()
+    CallSoundLog.add("ringback playing=\(playing)")
+  }
+
   private func allowSoundEngine(_ on: Bool, done: ((Bool) -> Void)? = nil) {
     callAudioActive = on
+    updateRingback()
     soundEngineQueue.async {
       let applied = LiveKitPlugin.setEngineAvailability(isInputAvailable: on, isOutputAvailable: on)
-      NSLog("Freecaller: sound engine allowed=\(on) applied=\(applied) route=\(AppDelegate.routeDescription())")
+      CallSoundLog.add("sound engine allowed=\(on) applied=\(applied)")
       if let done { DispatchQueue.main.async { done(applied) } }
     }
   }
 
   func providerDidReset() {}
+}
+
+/// What the audio session was doing during calls, kept on the phone only:
+/// Library/Caches/call-sound.log, read over a cable. No names or numbers, just
+/// kinds of microphone and speaker. For trouble that only shows in the car.
+enum CallSoundLog {
+  private static let queue = DispatchQueue(label: "freecaller.sound-log", qos: .utility)
+  private static let file = FileManager.default
+    .urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("call-sound.log")
+
+  private static let clock: DateFormatter = {
+    let clock = DateFormatter()
+    clock.locale = Locale(identifier: "en_US_POSIX")
+    clock.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+    return clock
+  }()
+
+  static func start() {
+    queue.async {
+      let size = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? Int
+      if let size, size > 200_000 { try? FileManager.default.removeItem(at: file) }
+    }
+    let center = NotificationCenter.default
+    center.addObserver(
+      forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil
+    ) { note in
+      add("route changed, reason \(note.userInfo?[AVAudioSessionRouteChangeReasonKey] ?? "?")")
+    }
+    center.addObserver(
+      forName: AVAudioSession.interruptionNotification, object: nil, queue: nil
+    ) { note in
+      add("interruption, type \(note.userInfo?[AVAudioSessionInterruptionTypeKey] ?? "?")")
+    }
+    center.addObserver(
+      forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: nil
+    ) { _ in add("media services reset") }
+    add("app started")
+  }
+
+  static func add(_ what: String) {
+    let at = Date()
+    queue.async {
+      let session = AVAudioSession.sharedInstance()
+      let inputs = session.currentRoute.inputs.map { $0.portType.rawValue }.joined(separator: "+")
+      let line =
+        "\(clock.string(from: at)) \(what)"
+        + " | mic=\(inputs.isEmpty ? "none" : inputs) out=\(AppDelegate.routeDescription())"
+        + " \(session.category.rawValue) \(session.mode.rawValue)"
+        + " options=\(session.categoryOptions.rawValue) rate=\(Int(session.sampleRate))\n"
+      NSLog("Freecaller: \(line)")
+      if let handle = try? FileHandle(forWritingTo: file) {
+        defer { try? handle.close() }
+        _ = try? handle.seekToEnd()
+        try? handle.write(contentsOf: Data(line.utf8))
+      } else {
+        try? Data(line.utf8).write(to: file)
+      }
+    }
+  }
 }
