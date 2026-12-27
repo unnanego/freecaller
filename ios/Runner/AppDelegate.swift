@@ -6,6 +6,7 @@ import PushKit
 import UIKit
 import WebRTC
 import flutter_callkit_incoming
+import livekit_client
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate,
@@ -31,6 +32,13 @@ import flutter_callkit_incoming
     // callbacks below; enabling it earlier is the classic answered-from-
     // lock-screen-but-no-audio bug.
     RTCAudioSession.sharedInstance().useManualAudio = true
+    // The switch above is for WebRTC's older sound code; LiveKit's engine has
+    // its own, and without it the engine started as soon as the call joined its
+    // room, before CallKit had set up the audio. The call then came up without
+    // a microphone or without sound (2026-12-27: silent in CarPlay).
+    // Only a note until the engine exists: main.dart creates it at start-up and
+    // then calls `soundEngineCreated`, which is what puts this into effect.
+    LiveKitPlugin.setEngineAvailability(isInputAvailable: false, isOutputAvailable: false)
 
     // Before PushKit is armed, not after: a VoIP push can launch the app in the
     // background with no Flutter engine — and so no registered plugin — and the
@@ -110,8 +118,13 @@ import flutter_callkit_incoming
     let locks = FlutterMethodChannel(
       name: "freecaller/call_locks",
       binaryMessenger: messenger)
-    locks.setMethodCallHandler { call, result in
+    locks.setMethodCallHandler { [weak self] call, result in
       switch call.method {
+      case "soundEngineCreated":
+        // CallKit may have handed the audio over already: a call answered on
+        // the lock screen can be what started the app.
+        guard let self else { return result(false) }
+        self.allowSoundEngine(self.callAudioActive) { result($0) }
       case "setSpeaker":
         let on = (call.arguments as? [String: Any])?["on"] as? Bool ?? false
         result(AppDelegate.setSpeaker(on))
@@ -419,12 +432,30 @@ import flutter_callkit_incoming
     let session = RTCAudioSession.sharedInstance()
     session.audioSessionDidActivate(audioSession)
     session.isAudioEnabled = true
+    allowSoundEngine(true)
   }
 
   func didDeactivateAudioSession(_ audioSession: AVAudioSession) {
     let session = RTCAudioSession.sharedInstance()
     session.audioSessionDidDeactivate(audioSession)
     session.isAudioEnabled = false
+    allowSoundEngine(false)
+  }
+
+  /// Starting or stopping the engine takes a moment, so not on the main thread;
+  /// one queue, so that a call ending and the next one starting stay in order.
+  private let soundEngineQueue = DispatchQueue(label: "freecaller.sound-engine", qos: .userInitiated)
+
+  /// Whether CallKit's audio is ours to use right now. Main thread only.
+  private var callAudioActive = false
+
+  private func allowSoundEngine(_ on: Bool, done: ((Bool) -> Void)? = nil) {
+    callAudioActive = on
+    soundEngineQueue.async {
+      let applied = LiveKitPlugin.setEngineAvailability(isInputAvailable: on, isOutputAvailable: on)
+      NSLog("Freecaller: sound engine allowed=\(on) applied=\(applied) route=\(AppDelegate.routeDescription())")
+      if let done { DispatchQueue.main.async { done(applied) } }
+    }
   }
 
   func providerDidReset() {}

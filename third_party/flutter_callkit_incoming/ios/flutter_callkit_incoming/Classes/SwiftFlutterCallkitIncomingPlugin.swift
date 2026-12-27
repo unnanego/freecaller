@@ -841,10 +841,9 @@ public class SwiftFlutterCallkitIncomingPlugin: NSObject, FlutterPlugin, CXProvi
             action.fail()
             return
         }
+        // Freecaller patch: upstream configured the session again 1.2 s later,
+        // under a sound engine that by then may be running the call.
         self.configureAudioSession()
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(1200)) {
-            self.configureAudioSession()
-        }
 
 
         call.hasConnectDidChange = { [weak self] in
@@ -982,6 +981,13 @@ public class SwiftFlutterCallkitIncomingPlugin: NSObject, FlutterPlugin, CXProvi
     
     public func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
 
+        // Freecaller patch: configure BEFORE telling the app, not after. The app
+        // starts the sound engine on this signal, and changing the category and
+        // sample rate under a running engine can leave it silent.
+        if !(self.answerCall?.hasConnected ?? false) && !(self.outgoingCall?.hasConnected ?? false) {
+            configureAudioSession()
+        }
+
         if let appDelegate = UIApplication.shared.delegate as? CallkitIncomingAppDelegate {
             appDelegate.didActivateAudioSession(audioSession)
         }
@@ -1006,7 +1012,6 @@ public class SwiftFlutterCallkitIncomingPlugin: NSObject, FlutterPlugin, CXProvi
             }
         }
         sendDefaultAudioInterruptionNotificationToStartAudioResource()
-        configureAudioSession()
 
         self.sendEvent(SwiftFlutterCallkitIncomingPlugin.ACTION_CALL_TOGGLE_AUDIO_SESSION, [ "isActive": true ])
     }

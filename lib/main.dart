@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:livekit_client/livekit_client.dart';
 
@@ -88,6 +89,17 @@ Future<void> main() async {
       );
     } catch (e) {
       log('setting external audio session mode failed', error: e);
+    }
+    // Create the sound engine now rather than with the first call, so that
+    // AppDelegate can hold it still until CallKit hands over the audio. An
+    // engine that starts before that is a call without microphone or sound.
+    try {
+      await LiveKitClient.initialize();
+      final held = await const MethodChannel('freecaller/call_locks')
+          .invokeMethod<bool>('soundEngineCreated');
+      if (held != true) log('sound engine is not under CallKit control');
+    } catch (e) {
+      log('handing the sound engine to CallKit failed', error: e);
     }
   }
 
