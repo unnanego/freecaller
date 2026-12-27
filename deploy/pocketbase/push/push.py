@@ -74,7 +74,12 @@ FCM_TOKEN_TTL = 50 * 60
 # Short on purpose: a push that has not been accepted in a few seconds is not
 # going to ring a phone in time to matter, and the caller is waiting on us.
 HTTP_TIMEOUT = 4
-CONNECT_TIMEOUT = 3
+# Connecting to Apple takes 0.4 s, but looking up its address on this server at
+# times takes seconds or fails. So give up on an attempt early and try again
+# (see post_voip) rather than spend the whole ring on it.
+CONNECT_TIMEOUT = 2
+# How long the last address that worked is used without looking it up again.
+ADDRESS_TTL = 24 * 3600
 # Everything, for all devices together. An iOS device may need two transfers
 # (wrong-environment fallback), which is why this is twice HTTP_TIMEOUT.
 TOTAL_DEADLINE = 8.0
@@ -361,20 +366,54 @@ def post_voip_fresh(cfg, host, device_token, body, deadline, bundle_id) -> tuple
 
 
 def post_voip(cfg, host, device_token, body, jwt, deadline, bundle_id) -> tuple:
-    """One VoIP push over HTTP/2 via curl, to one APNs host.
+    """One VoIP push, trying again for as long as the connection never opens.
+
+    Without this a phone stayed silent for a whole call because one address
+    lookup failed. The first attempt goes to the address that last worked, the
+    later ones look it up. Only a connection that never opened is retried:
+    nothing was sent on it, so the phone cannot be rung twice.
+    """
+    cache_name = "addr_{}.json".format(host.split("//")[1])
+    known = cache_read(cache_name, ADDRESS_TTL)
+    address = known
+    attempts = 0
+    while True:
+        attempts += 1
+        began = time.monotonic()
+        status, response, used = post_voip_once(
+            cfg, host, device_token, body, jwt, deadline, bundle_id, address
+        )
+        if used:
+            if used != known:
+                cache_write(cache_name, used)
+            return status, response
+        address = None
+        # A refusal is instant; do not spin on it.
+        time.sleep(max(0.0, min(0.3 - (time.monotonic() - began), remaining(deadline))))
+        if remaining(deadline) < MIN_TRANSFER:
+            return 0, "could not connect to {} in {} attempts: {}".format(
+                host, attempts, response)
+
+
+def post_voip_once(
+    cfg, host, device_token, body, jwt, deadline, bundle_id, address
+) -> tuple:
+    """One transfer over HTTP/2 via curl, to one APNs host, at `address` if
+    given. Returns (status, response_text, the address it connected to, or None
+    if the connection, TLS included, never opened).
 
     bundle_id is the app the token belongs to — the iPhone app or the watch app.
     One APNs key signs for every app in the team, so only the topic differs.
     """
     budget = transfer_timeout(deadline)
     args = [
-        "curl", "-s", "--http2",
+        "curl", "-sS", "--http2",
         # No URL globbing: the path segment is validated hex already, and this
         # makes sure curl would not expand {..} / [..] even if it were not.
         "--globoff",
         "--connect-timeout", str(min(CONNECT_TIMEOUT, budget)),
         "--max-time", "{:.1f}".format(budget),
-        "-w", "\n%{http_code}",
+        "-w", "\n%{http_code} %{time_appconnect} %{remote_ip}",
         "-X", "POST",
         "-H", "apns-topic: {}.voip".format(bundle_id),
         "-H", "apns-push-type: voip",
@@ -386,6 +425,8 @@ def post_voip(cfg, host, device_token, body, jwt, deadline, bundle_id) -> tuple:
         "-K", "-",
         "{}/3/device/{}".format(host, device_token),
     ]
+    if address:
+        args += ["--resolve", "{}:443:{}".format(host.split("//")[1], address)]
     proc = subprocess.run(
         args,
         input='header = "authorization: bearer {}"\n'.format(jwt),
@@ -397,8 +438,10 @@ def post_voip(cfg, host, device_token, body, jwt, deadline, bundle_id) -> tuple:
     )
     out = proc.stdout.rsplit("\n", 1)
     if len(out) != 2:
-        return 0, (proc.stderr or proc.stdout).strip()
-    return int(out[1] or 0), out[0].strip()
+        return 0, (proc.stderr or proc.stdout).strip(), None
+    code, tls_done, used = out[1].split(" ")
+    opened = float(tls_done) > 0
+    return int(code), (out[0] or proc.stderr).strip(), used if opened else None
 
 
 # -------------------------------------------------------------------- FCM
