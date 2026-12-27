@@ -203,7 +203,9 @@ class LiveKitService {
       })
       ..on<TrackSubscribedEvent>((event) {
         if (event.track is VideoTrack) {
-          remoteVideo.value = event.track as VideoTrack;
+          // A camera that is off stays published, only muted: it has no picture
+          // to show until TrackUnmutedEvent.
+          if (!event.publication.muted) remoteVideo.value = event.track as VideoTrack;
         } else {
           // Remote audio just arrived, which is exactly when the platform
           // re-decides the output device.
@@ -212,6 +214,20 @@ class LiveKitService {
       })
       ..on<TrackUnsubscribedEvent>((event) {
         if (event.track == remoteVideo.value) remoteVideo.value = null;
+      })
+      // The peer switching their camera off and on. The track stays subscribed
+      // throughout, and its renderer goes on showing the last frame it got.
+      ..on<TrackMutedEvent>((event) {
+        if (event.participant is RemoteParticipant &&
+            event.publication.track == remoteVideo.value) {
+          remoteVideo.value = null;
+        }
+      })
+      ..on<TrackUnmutedEvent>((event) {
+        final track = event.publication.track;
+        if (event.participant is RemoteParticipant && track is VideoTrack) {
+          remoteVideo.value = track;
+        }
       })
       // A full reconnect reports every remote participant as gone before it
       // reports them back, so this and the reconnect events below describe the
