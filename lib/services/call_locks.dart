@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import '../core/log.dart';
 
@@ -59,6 +60,19 @@ class CallLocks {
       await _channel.invokeMethod<void>('setKeepScreenOn', {'on': on});
     } catch (e) {
       log('call locks: setKeepScreenOn($on) failed', error: e);
+    }
+  }
+
+  /// Whether the microphone may be opened without asking the user first.
+  Future<bool> microphoneAllowed() async {
+    try {
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        return await Permission.microphone.isGranted;
+      }
+      return await _channel.invokeMethod<bool>('microphoneAllowed') ?? false;
+    } catch (e) {
+      log('reading the microphone permission failed', error: e);
+      return false; // the ordinary way, which asks
     }
   }
 

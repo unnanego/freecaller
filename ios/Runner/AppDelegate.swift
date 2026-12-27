@@ -1,4 +1,5 @@
 import AVFAudio
+import AVFoundation
 import CallKit
 import Flutter
 import Intents
@@ -23,6 +24,7 @@ import livekit_client
   // request until Dart signals 'ready'.
   private var dartReady = false
   private var pendingStartCall: [String: Any]?
+  private var pendingStartCallAt = Date.distantPast
 
   override func application(
     _ application: UIApplication,
@@ -95,7 +97,10 @@ import livekit_client
         result(nil)
       case "ready":
         self?.dartReady = true
-        let pending = self?.pendingStartCall
+        // Dart is ready only once the server has answered, which without a
+        // connection can be minutes. Nobody expects the call by then.
+        let waited = -(self?.pendingStartCallAt ?? .distantPast).timeIntervalSinceNow
+        let pending = waited < 20 ? self?.pendingStartCall : nil
         self?.pendingStartCall = nil
         result(pending)
       default:
@@ -127,6 +132,8 @@ import livekit_client
         // the lock screen can be what started the app.
         guard let self else { return result(false) }
         self.allowSoundEngine(self.callAudioActive) { result($0) }
+      case "microphoneAllowed":
+        result(AppDelegate.microphoneAllowed)
       case "ringback":
         self?.setRingback((call.arguments as? [String: Any])?["on"] as? Bool ?? false)
         result(nil)
@@ -229,16 +236,33 @@ import livekit_client
     return true
   }
 
-  /// The current call is a voice call that iOS was told is video (see the push
-  /// handler). iOS may then ask for video by itself, and nobody's camera is to
-  /// be switched on by that.
-  private var voicePosedAsVideo = false
+  /// Voice calls that iOS was told are video (see the push handler). It may then
+  /// ask for video by itself, and nobody's camera is to be switched on by that.
+  /// By call, because pushes for other calls come in between: the late cancel of
+  /// one the caller has already redialled, or a third person ringing.
+  private var posedAsVideo = Set<UUID>()
+  private let callObserver = CXCallObserver()
+
+  private var voicePosedAsVideo: Bool {
+    callObserver.calls.contains { !$0.hasEnded && posedAsVideo.contains($0.uuid) }
+  }
+
+  private func notePosed(_ call: UUID, _ posed: Bool) {
+    let known = Set(callObserver.calls.filter { !$0.hasEnded }.map { $0.uuid })
+    posedAsVideo.formIntersection(known)
+    if posed { posedAsVideo.insert(call) }
+  }
+
+  static var microphoneAllowed: Bool {
+    AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+  }
 
   func startCall(_ args: [String: Any]) {
     if dartReady {
       intentsChannel?.invokeMethod("startCall", arguments: args)
     } else {
       pendingStartCall = args
+      pendingStartCallAt = Date()
     }
   }
 
@@ -290,8 +314,12 @@ import livekit_client
   /// Whether the phone is locked AND this process can run a call without being
   /// opened. (Protected data is unavailable from about ten seconds after
   /// locking; a ring in that gap just prompts to unlock, as a video call does.)
+  ///
+  /// Nor if the microphone has never been allowed: iOS asks for that only in an
+  /// open app, and the call would come up without one.
   private var canAnswerWithoutUnlocking: Bool {
     !UIApplication.shared.isProtectedDataAvailable && engineCanRun
+      && AppDelegate.microphoneAllowed
   }
 
   /// Whether Dart, which is what joins a call, can do so right now. It needs the
@@ -385,7 +413,6 @@ import livekit_client
     // stored data for a call in progress and the audio session are left alone;
     // the details are on reportAndEndCall.
     if isCancel {
-      voicePosedAsVideo = false
       plugin.reportAndEndCall(
         uuid: uuid, callerName: callerName ?? appName, appName: appName,
         reason: .remoteEnded, completion: completion)
@@ -394,7 +421,7 @@ import livekit_client
 
     let isVideo = (payloadDict["video"] as? String) == "true"
     let reportAsVideo = isVideo || !canAnswerWithoutUnlocking
-    voicePosedAsVideo = reportAsVideo && !isVideo
+    notePosed(uuid, reportAsVideo && !isVideo)
     // What the Phone app files the call under, and hands back when it is tapped
     // there. Same as _params in call_ui_callkit.dart.
     let phone = payloadDict["callerPhone"] as? String ?? ""
@@ -465,7 +492,6 @@ import livekit_client
     session.audioSessionDidDeactivate(audioSession)
     session.isAudioEnabled = false
     allowSoundEngine(false)
-    voicePosedAsVideo = false
   }
 
   /// Starting or stopping the engine takes a moment, so not on the main thread;

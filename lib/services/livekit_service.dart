@@ -8,6 +8,7 @@ import '../core/config.dart';
 import '../core/log.dart';
 import '../data/diagnostics_repo.dart';
 import 'call_locks.dart';
+import 'join_mic.dart';
 
 /// Wraps a single LiveKit room connection (the app is one-call-at-a-time).
 /// Room name == callId; the server mints a token per participant. Voice
@@ -31,12 +32,17 @@ class LiveKitService {
 
   final _peerJoined = StreamController<void>.broadcast();
   final _disconnected = StreamController<void>.broadcast();
+  final _micFailed = StreamController<String>.broadcast();
 
   /// Fires when the remote participant joins the room (call is truly live).
   Stream<void> get onPeerJoined => _peerJoined.stream;
 
   /// Fires when the room connection drops for any reason.
   Stream<void> get onDisconnected => _disconnected.stream;
+
+  /// Fires with the call id when the microphone could not be opened: the join
+  /// publishes it on its own, so that failure does not reach [connect].
+  Stream<String> get onMicFailed => _micFailed.stream;
 
   /// True while the call has no working media path: the SDK is resuming or
   /// rebuilding its connection, or the peer we were talking to has dropped out
@@ -119,8 +125,7 @@ class LiveKitService {
   /// audio session — would find no mic publication yet and publish a SECOND
   /// one. So until the join's publish lands, [setMicEnabled] only records what
   /// it wants, and it is applied to the publication once it exists.
-  bool? _micWantedDuringJoin;
-  Completer<void>? _joinMicPublished;
+  final _joinMic = JoinMic();
 
   Future<void> connect(
     String callId, {
@@ -144,9 +149,19 @@ class LiveKitService {
     // published, with nobody left to close it until the next call. So note the
     // generation here and refuse to go on if it moved.
     final generation = ++_generation;
-    final granted = await (grant ?? fetchGrant(callId));
-    if (generation != _generation) {
-      throw StateError('livekit connect for $callId overtaken before joining');
+    final joinMic = _joinMic.begin(enabled: micEnabled);
+    final LiveKitGrant granted;
+    final bool micAllowed;
+    try {
+      final allowed = _locks.microphoneAllowed();
+      granted = await (grant ?? fetchGrant(callId));
+      micAllowed = await allowed;
+      if (generation != _generation) {
+        throw StateError('livekit connect for $callId overtaken before joining');
+      }
+    } catch (_) {
+      _joinMic.finish(joinMic);
+      rethrow;
     }
     final token = granted.token;
     final url = granted.url;
@@ -250,7 +265,7 @@ class LiveKitService {
       })
       ..on<LocalTrackPublishedEvent>((event) {
         if (event.publication.source == TrackSource.microphone) {
-          _settleJoinMic(room);
+          _settleJoinMic(room, joinMic, callId);
         }
       })
       ..on<RoomDisconnectedEvent>((event) {
@@ -266,15 +281,17 @@ class LiveKitService {
     // The mic still stays silent on iOS until CallKit activates the audio
     // session (manual audio, AppDelegate), exactly as before.
     // A user who muted while «Соединение…» was up gets no join publish at all;
-    // their later unmute publishes the mic the ordinary way.
-    if (micEnabled) {
-      final joinMic = Completer<void>();
-      _joinMicPublished = joinMic;
-      _micWantedDuringJoin = true;
+    // their later unmute publishes the mic the ordinary way. So does a phone
+    // that has not allowed the microphone yet: the ordinary way asks for it, and
+    // its failure ends the call instead of leaving it up in silence.
+    final fastMic = micAllowed && _joinMic.wanted(joinMic) == true;
+    if (!fastMic) {
+      _joinMic.finish(joinMic);
+    } else {
       // A publish that never lands must not hold every later mic change
       // hostage: after this long, mic changes go straight to the SDK again.
       Future.delayed(Config.joinMicPublishTimeout, () {
-        if (identical(_joinMicPublished, joinMic)) _settleJoinMic(room);
+        _settleJoinMic(room, joinMic, callId);
       });
     }
 
@@ -287,7 +304,7 @@ class LiveKitService {
             : ConnectOptions(
                 rtcConfiguration: RTCConfiguration(iceServers: iceServers),
               ),
-        fastConnectOptions: micEnabled
+        fastConnectOptions: fastMic
             ? FastConnectOptions(microphone: const TrackOption(enabled: true))
             : null,
       );
@@ -298,7 +315,7 @@ class LiveKitService {
       // Failed or overtaken: either way this room is nobody's. Close it here —
       // disconnect() only knows about a room that was installed.
       if (identical(_listener, listener)) _listener = null;
-      _releaseJoinMic();
+      _joinMic.finish(joinMic);
       try {
         await listener.dispose();
         await room.disconnect();
@@ -431,37 +448,25 @@ class LiveKitService {
   }
 
   Future<void> setMicEnabled(bool enabled) async {
-    final pending = _joinMicPublished;
-    if (pending != null && !pending.isCompleted) {
-      // The join is still publishing the mic: note the wish, and
-      // [_settleJoinMic] applies it to that publication when it lands.
-      _micWantedDuringJoin = enabled;
-      return;
-    }
+    // While the join is still publishing the mic this only notes the wish, and
+    // [_settleJoinMic] applies it to that publication when it lands.
+    if (_joinMic.note(enabled)) return;
     await _room?.localParticipant?.setMicrophoneEnabled(enabled);
   }
 
   /// The mic publish started by the join has landed (or given up): apply the
   /// last mic state asked for in the meantime, and let later changes through.
-  void _settleJoinMic(Room room) {
-    final wanted = _micWantedDuringJoin;
-    final pending = _joinMicPublished;
-    // Already settled, or released by a disconnect / failed join.
-    if (pending == null || pending.isCompleted) return;
-    _releaseJoinMic();
-    // `_room` is still null while connect() is finishing; any OTHER room
-    // means this one has been replaced.
-    if (wanted != null && identical(_room ?? room, room)) {
-      room.localParticipant?.setMicrophoneEnabled(wanted).then((_) {},
-          onError: (Object e) => log('applying mic state after join failed', error: e));
-    }
-  }
-
-  void _releaseJoinMic() {
-    final pending = _joinMicPublished;
-    _joinMicPublished = null;
-    _micWantedDuringJoin = null;
-    if (pending != null && !pending.isCompleted) pending.complete();
+  void _settleJoinMic(Room room, Object joinMic, String callId) {
+    final wanted = _joinMic.finish(joinMic);
+    // Already settled, or released by a disconnect / failed join. `_room` is
+    // still null while connect() is finishing; any OTHER room means this one
+    // has been replaced.
+    if (wanted == null || !identical(_room ?? room, room)) return;
+    room.localParticipant?.setMicrophoneEnabled(wanted).then((_) {},
+        onError: (Object e) {
+      log('applying mic state after join failed', error: e);
+      if (wanted && identical(_room ?? room, room)) _micFailed.add(callId);
+    });
   }
 
   /// Safe to call repeatedly: iOS can't capture camera while backgrounded
@@ -503,7 +508,7 @@ class LiveKitService {
 
   Future<void> disconnect() async {
     _generation++; // strands any connect() still in flight — see there
-    _releaseJoinMic();
+    _joinMic.clear();
     final room = _room;
     _room = null;
     _roomCallId = null;

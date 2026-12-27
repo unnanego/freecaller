@@ -24,10 +24,12 @@ localhost-only route of ours (pb_hooks/push_prune.pb.js), which deletes the
 device row only if it STILL holds the dead token: a phone that re-registered
 during the send must not lose its fresh registration.
 
-Jobs for ONE call run strictly in order. The hook used to give that for free —
+Pushes for ONE call to ONE device go out strictly in order. The hook used to give that for free —
 the caller could not cancel before its "create call" request, and therefore the
 ring push, had finished — and a cancel overtaking its ring would leave a phone
-ringing for a call that is already over.
+ringing for a call that is already over. Per device and not per call: a phone
+that is hard to reach takes up to push.py's whole deadline, and the others must
+not go on ringing for that long after the call was answered.
 
 Nothing here listens beyond loopback, and every request must carry the shared
 secret: the job names device tokens, and anyone able to submit jobs could make
@@ -36,6 +38,7 @@ any phone ring.
 Run by systemd (pushd.service) as the `pocketbase` user, like push.py was.
 """
 
+import collections
 import concurrent.futures
 import hmac
 import http.server
@@ -55,13 +58,12 @@ PRUNE_URL = os.environ.get(
     "PUSHD_PRUNE_URL", "http://127.0.0.1:8090/api/freecaller/internal/prune-devices"
 )
 
-# Concurrent jobs. Each one is itself a fan-out over that job's devices (push.py
-# threads), so a few are plenty for a family app; the cap is what keeps a burst
-# of calls from turning into a burst of curl processes on a 1 GB box.
-WORKERS = 4
-# Jobs accepted but not yet started. Past this the service answers 503 and the
+# Pushes sent at once, one device each. The cap is what keeps a burst of calls
+# from turning into a burst of curl processes on a 1 GB box.
+WORKERS = 16
+# Pushes accepted but not yet started. Past this the service answers 503 and the
 # hook falls back to sending inline, as it did before this service existed.
-MAX_QUEUED = 64
+MAX_QUEUED = 256
 MAX_BODY = 256 * 1024
 
 
@@ -83,26 +85,39 @@ _pool = concurrent.futures.ThreadPoolExecutor(max_workers=WORKERS)
 _queued = 0
 _queued_lock = threading.Lock()
 
-# One lock per call id with jobs in flight, so a call's jobs run in the order
-# they came in. Entries are dropped once nobody holds or waits on them.
-_call_locks = {}
-_call_locks_guard = threading.Lock()
+# (call id, device id) -> pushes waiting behind the one being sent. A key exists
+# only while a push for it is queued or being sent, and no worker ever waits.
+_waiting = {}
 
 
-def _call_lock(call_id: str):
-    with _call_locks_guard:
-        entry = _call_locks.get(call_id)
-        if entry is None:
-            entry = _call_locks[call_id] = [threading.Lock(), 0]
-        entry[1] += 1
-        return entry
+def enqueue(job: dict) -> None:
+    """One push per device; those for the same call and device keep their order."""
+    call_id = (job.get("call") or {}).get("callId", "")
+    for device in job["devices"]:
+        if not isinstance(device, dict):
+            continue
+        single = dict(job, devices=[device])
+        key = (call_id, device.get("id"))
+        with _queued_lock:
+            behind = _waiting.get(key)
+            if behind is not None:
+                behind.append(single)
+                continue
+            _waiting[key] = collections.deque()
+        _pool.submit(run_in_order, key, single)
 
 
-def _call_unlock(call_id: str, entry) -> None:
-    with _call_locks_guard:
-        entry[1] -= 1
-        if entry[1] == 0:
-            _call_locks.pop(call_id, None)
+def run_in_order(key, job: dict) -> None:
+    try:
+        run_job(job)
+    finally:
+        with _queued_lock:
+            behind = _waiting[key]
+            following = behind.popleft() if behind else None
+            if following is None:
+                del _waiting[key]
+        if following is not None:
+            _pool.submit(run_in_order, key, following)
 
 
 def prune(job: dict, result: dict) -> None:
@@ -136,26 +151,21 @@ def run_job(job: dict) -> None:
     global _queued
     kind = job.get("kind", "ring")
     call_id = (job.get("call") or {}).get("callId", "")
-    entry = _call_lock(call_id)
+    with _queued_lock:
+        _queued -= 1
+    started = time.monotonic()
     try:
-        with entry[0]:
-            with _queued_lock:
-                _queued -= 1
-            started = time.monotonic()
-            try:
-                # Read per job: a push.json edit applies without a restart,
-                # exactly as it did when every push was a fresh process.
-                result = push.dispatch(push.load_config(), job)
-            except Exception as err:  # noqa: BLE001
-                log("{} push FAILED for {}: {}: {}".format(
-                    kind, call_id, type(err).__name__, err))
-                return
-            # Same line shape the hooks used to log, which verify.sh looks for.
-            log("{} push {}: {} ({:.0f} ms)".format(
-                kind, call_id, json.dumps(result), (time.monotonic() - started) * 1000))
-            prune(job, result)
-    finally:
-        _call_unlock(call_id, entry)
+        # Read per job: a push.json edit applies without a restart,
+        # exactly as it did when every push was a fresh process.
+        result = push.dispatch(push.load_config(), job)
+    except Exception as err:  # noqa: BLE001
+        log("{} push FAILED for {}: {}: {}".format(
+            kind, call_id, type(err).__name__, err))
+        return
+    # Same line shape the hooks used to log, which verify.sh looks for.
+    log("{} push {}: {} ({:.0f} ms)".format(
+        kind, call_id, json.dumps(result), (time.monotonic() - started) * 1000))
+    prune(job, result)
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -195,11 +205,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 raise ValueError("job needs a devices list")
         except Exception as err:  # noqa: BLE001
             return self._reply(400, {"error": "bad job: {}".format(err)})
+        count = sum(1 for d in job["devices"] if isinstance(d, dict))
         with _queued_lock:
             if _queued >= MAX_QUEUED:
                 return self._reply(503, {"error": "busy"})
-            _queued += 1
-        _pool.submit(run_job, job)
+            _queued += count
+        enqueue(job)
         return self._reply(202, {"queued": True})
 
     def log_message(self, fmt, *args):  # one line per job is logged by run_job

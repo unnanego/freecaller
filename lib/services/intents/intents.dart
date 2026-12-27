@@ -43,14 +43,19 @@ class OutgoingCallRequest {
     List<CallDoc> recents,
   ) {
     Contact? found;
-    if (contactUid.isNotEmpty) {
-      found = people.where((c) => c.uid == contactUid).firstOrNull;
-      return found == null ? null : (contact: found, video: video);
-    }
     final callers = [
       for (final c in recents)
         Contact(uid: c.callerId, displayName: c.callerName, phone: c.callerPhone),
     ];
+    if (contactUid.isNotEmpty) {
+      // The car lists the whole history, strangers included, and by uid.
+      found = [
+        ...people,
+        ...callers,
+        for (final c in recents) Contact(uid: c.calleeId, displayName: '', phone: ''),
+      ].where((c) => c.uid == contactUid).firstOrNull;
+      return found == null ? null : (contact: found, video: video);
+    }
     found = [...people, ...callers]
         .where((c) => c.uid == handle || _sameNumber(c.phone, handle))
         .firstOrNull;

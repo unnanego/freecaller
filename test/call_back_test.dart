@@ -34,6 +34,15 @@ void main() {
     expect(r?.contact.uid, 'x');
   });
 
+  test('a stranger in the car\'s list of calls can be called, whoever called whom', () {
+    const request = OutgoingCallRequest(contactUid: 'x', video: false);
+    expect(request.resolve([mom], [call(video: false, from: 'x')])?.contact.uid, 'x');
+    expect(
+        const OutgoingCallRequest(contactUid: 'me', video: false)
+            .resolve([mom], [call(video: false)])?.contact.uid,
+        'me');
+  });
+
   test('calling back a voice call never asks for video', () {
     const request = OutgoingCallRequest(handle: '+79991234567', video: true);
     expect(request.resolve([mom], [call(video: false)])?.video, false);

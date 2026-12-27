@@ -168,6 +168,7 @@ class CallEngine extends ChangeNotifier {
   StreamSubscription<CallUiEvent>? _uiEvents;
   StreamSubscription<CallDoc?>? _docWatch;
   StreamSubscription<void>? _mediaDrop;
+  StreamSubscription<String>? _micFailure;
   Timer? _ringTimer;
   Timer? _interruptionShown;
   Timer? _interruptionFatal;
@@ -177,7 +178,12 @@ class CallEngine extends ChangeNotifier {
     _uiEvents = _callUi.events.listen(_onUiEvent);
     _mediaDrop = _livekit.onDisconnected.listen((_) {
       log('engine: livekit onDisconnected (phase=$_phase)');
-      if (_phase == EnginePhase.inCall) hangUp();
+      if (_phase == EnginePhase.inCall) _endCurrent();
+    });
+    _micFailure = _livekit.onMicFailed.listen((callId) {
+      if (!_owns(callId)) return;
+      log('engine: no microphone for $callId');
+      _teardown(CallOutcome.failed, writeState: _ownedTerminalState(_phase));
     });
 
     // Cold start: the user may have accepted a call from the native UI
@@ -669,12 +675,20 @@ class CallEngine extends ChangeNotifier {
         EnginePhase.idle => null,
       };
 
+  /// The user's own hang-up, for whichever call is on the screen.
   Future<void> hangUp() async {
     // Answered a moment ago and not adopted yet: any session is an older call.
     final answering = _answering;
     if (answering != null && _session?.callId != answering.callId) {
       return _decline(answering.callId);
     }
+    await _endCurrent();
+  }
+
+  /// End the call the engine is running. What happens to that call by itself
+  /// comes here and not to [hangUp]: a newer call may just be being answered,
+  /// and would be declined for something that happened to the old one.
+  Future<void> _endCurrent() async {
     switch (_phase) {
       case EnginePhase.dialing:
         await _teardown(CallOutcome.none,
@@ -704,7 +718,7 @@ class CallEngine extends ChangeNotifier {
         // rather than `decline`; if we never adopted it (still idle), decline
         // it by callId so the caller stops ringing.
         if (_phase != EnginePhase.idle && callId == _session?.callId) {
-          hangUp();
+          _endCurrent();
         } else if (callId != null) {
           _decline(callId);
         }
@@ -1110,6 +1124,7 @@ class CallEngine extends ChangeNotifier {
     _uiEvents?.cancel();
     _docWatch?.cancel();
     _mediaDrop?.cancel();
+    _micFailure?.cancel();
     _ringTimer?.cancel();
     _interruptionShown?.cancel();
     _interruptionFatal?.cancel();

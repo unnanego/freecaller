@@ -120,6 +120,9 @@ class _SignedInShellState extends State<SignedInShell> with WidgetsBindingObserv
   List<Contact> _discovered = const [];
   List<CallDoc> _recents = const [];
   final _recentsLoaded = Completer<void>();
+
+  /// The address book has been gone through once, whatever came of it.
+  final _namesTried = Completer<void>();
   ContactNames _names = ContactNames.empty;
 
   /// Whose picture is where, as of the last launch: shown until the server has
@@ -259,6 +262,9 @@ class _SignedInShellState extends State<SignedInShell> with WidgetsBindingObserv
 
   /// The call history for the car's screen, worded as on the phone's own.
   void _syncRecents() {
+    // Not before it has loaded: the car would swap the history it has saved for
+    // an empty one, and keep that for as long as there is no connection.
+    if (!_recentsLoaded.isCompleted) return;
     final loc = AppLocalizations.of(context);
     if (loc == null) return;
     _s.intents.syncRecents([
@@ -349,7 +355,9 @@ class _SignedInShellState extends State<SignedInShell> with WidgetsBindingObserv
       _bootstrapFailed = false; // clear the retry screen if it was showing
     });
 
-    _loadNames();
+    _loadNames().whenComplete(() {
+      if (!_namesTried.isCompleted) _namesTried.complete();
+    });
     // Keep following the profile after bootstrap.
     //
     // The bootstrap listener above unsubscribes as soon as it has a profile —
@@ -408,8 +416,19 @@ class _SignedInShellState extends State<SignedInShell> with WidgetsBindingObserv
       }
       // Same two sources the vocabulary was built from, or Siri could match a
       // name it was taught and then fail to find the person behind it.
-      final call = request.resolve([..._contacts, ..._discovered], _recents);
-      if (call != null) _startCall(call.contact, video: call.video);
+      var call = request.resolve([..._contacts, ..._discovered], _recents);
+      if (call == null) {
+        // Tapped in the car as the app was starting: it lists people from the
+        // last time, who may not have loaded here yet.
+        await Future.wait([_namesTried.future, _recentsLoaded.future])
+            .timeout(const Duration(seconds: 6), onTimeout: () => const []);
+        if (!mounted) return;
+        call = request.resolve([..._contacts, ..._discovered], _recents);
+      }
+      // Something else may have come up while we waited.
+      if (call != null && _engine?.session == null) {
+        _startCall(call.contact, video: call.video);
+      }
     });
 
     // Android foreground: VoIP-style pushes only arrive via FCM here; show

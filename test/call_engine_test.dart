@@ -10,8 +10,9 @@ import 'package:freecaller/services/call_engine.dart';
 import 'package:freecaller/services/call_ui/call_ui.dart';
 import 'package:freecaller/services/livekit_service.dart';
 
-CallDoc doc({required bool video, CallState state = CallState.accepted}) => CallDoc(
-      callId: 'c1',
+CallDoc doc({required bool video, CallState state = CallState.accepted, String id = 'c1'}) =>
+    CallDoc(
+      callId: id,
       callerId: 'peer',
       calleeId: 'me',
       callerName: 'Паша',
@@ -41,8 +42,12 @@ class _Calls implements CallRepo {
   @override
   Future<void> accept(String callId) async => accepts.add(callId);
   @override
-  Future<void> setState(String callId, CallState state, {String? endedBy}) async =>
-      states.add(state);
+  Future<void> setState(String callId, CallState state, {String? endedBy}) async {
+    states.add(state);
+    await slowWrites?.future;
+  }
+
+  Completer<void>? slowWrites;
   @override
   Stream<CallDoc?> watchCall(String callId) => watch.stream;
   @override
@@ -60,7 +65,11 @@ class _LiveKit implements LiveKitService {
   @override
   final speakerOn = ValueNotifier<bool>(false);
   @override
-  Stream<void> get onDisconnected => const Stream.empty();
+  Stream<void> get onDisconnected => dropped.stream;
+  final dropped = StreamController<void>.broadcast();
+  @override
+  Stream<String> get onMicFailed => noMic.stream;
+  final noMic = StreamController<String>.broadcast();
   @override
   void prepareRoute({required bool video}) {}
   @override
@@ -188,6 +197,43 @@ void main() {
     final (engine, _, livekit) = await inCall(answeredAsVideo: false, nowVideo: true);
     expect(engine.cameraOff, isTrue);
     expect(livekit.camera, isFalse);
+  });
+
+  test('a microphone that cannot be opened ends the call', () async {
+    final (engine, calls, livekit) = await inCall(answeredAsVideo: false, nowVideo: false);
+    livekit.noMic.add('another call');
+    await pumpEventQueue();
+    expect(engine.phase, EnginePhase.inCall);
+    livekit.noMic.add('c1');
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    expect(engine.phase, EnginePhase.idle);
+    expect(engine.lastOutcome, CallOutcome.failed);
+    expect(calls.states, [CallState.ended]);
+  });
+
+  test('the old call dropping does not decline the one being answered', () async {
+    final calls = _Calls(doc(video: false));
+    final livekit = _LiveKit();
+    final ui = _Ui(answeredAsVideo: false);
+    final engine = CallEngine(
+      calls: calls, livekit: livekit, callUi: ui, myUid: 'me', myName: '', myPhone: '');
+    await engine.init();
+    calls.slowWrites = Completer(); // closing the old call takes its time
+    ui.raised.add(const CallUiEvent(CallUiEventType.accept, callId: 'c2'));
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(engine.session!.callId, 'c2');
+    livekit.dropped.add(null);
+    ui.raised.add(const CallUiEvent(CallUiEventType.ended, callId: 'c1'));
+    await pumpEventQueue();
+    expect(engine.answering, isTrue);
+    expect(calls.states, [CallState.ended], reason: 'only the old call is closed');
+    expect(ui.ended, isEmpty);
+    calls.current = doc(video: false, state: CallState.ringing, id: 'c2');
+    calls.slowWrites!.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    expect(engine.phase, EnginePhase.inCall);
+    expect(engine.session!.callId, 'c2');
+    expect(calls.accepts, ['c2']);
   });
 
   group('answering', () {
