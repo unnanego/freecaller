@@ -94,7 +94,10 @@ Future<void> main() async {
     // AppDelegate can hold it still until CallKit hands over the audio. An
     // engine that starts before that is a call without microphone or sound.
     try {
-      await LiveKitClient.initialize();
+      // Both are on by default since 2.15. Without playout delay every frame is
+      // shown as it arrives, uneven on the weak networks our calls run on; and
+      // WARP is a new way to connect that nobody has tried on those networks.
+      await LiveKitClient.initialize(zeroPlayoutDelay: false, enableWARP: false);
       final held = await const MethodChannel('freecaller/call_locks')
           .invokeMethod<bool>('soundEngineCreated');
       if (held != true) log('sound engine is not under CallKit control');
