@@ -73,16 +73,16 @@ class RecentCallEntry {
     required AppLocalizations loc,
   }) {
     final outgoing = call.callerId == myUid;
-    final unanswered = call.state == CallState.missed;
+    final missed = call.missedBy(myUid);
     final uid = outgoing ? call.calleeId : call.callerId;
     final name = names.resolve(uid, outgoing ? '' : call.callerName).trim();
     return RecentCallEntry(
       uid: uid,
       name: name.isEmpty ? loc.recentsUnknownPeer : name,
       detail: outgoing
-          ? (unanswered ? loc.dirNoAnswer : loc.dirOutgoing)
-          : (unanswered ? loc.dirMissed : loc.dirIncoming),
-      missed: unanswered && !outgoing,
+          ? (call.state == CallState.missed ? loc.dirNoAnswer : loc.dirOutgoing)
+          : (missed ? loc.dirMissed : loc.dirIncoming),
+      missed: missed,
       at: call.createdAt,
     );
   }

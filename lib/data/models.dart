@@ -124,6 +124,12 @@ class CallDoc {
   final CallState state;
   final DateTime? createdAt;
 
+  /// Whether [uid] missed this call: they were rung and it ended unanswered,
+  /// either because time ran out or because the caller gave up first.
+  bool missedBy(String uid) =>
+      callerId != uid &&
+      (state == CallState.missed || state == CallState.cancelled);
+
   /// `createdAt` comes from the record's own `created` autodate rather than a
   /// field we write.
   ///

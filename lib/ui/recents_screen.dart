@@ -45,7 +45,7 @@ class _RecentsScreenState extends State<RecentsScreen> {
     final rows = widget.recents
         .where((c) =>
             !_missedOnly ||
-            (c.state == CallState.missed && c.callerId != widget.myUid))
+            c.missedBy(widget.myUid))
         .toList();
     return SafeArea(
       bottom: false,
@@ -151,15 +151,15 @@ class _RecentRow extends StatelessWidget {
     final loc = AppLocalizations.of(context)!;
     final outgoing = call.callerId == myUid;
     // Only an incoming call can be missed — see the note on RecentsScreen.
-    final missed = call.state == CallState.missed && !outgoing;
+    final missed = call.missedBy(myUid);
     // The same state on the other side of a call: we rang and nobody picked up.
     // Worth saying plainly — "did they answer?" is the first thing you want
     // from your own call list — but it is not an alarm the way a missed call
     // is, so it gets its own wording and icon rather than the accent colour.
     //
-    // Only `missed` counts. `cancelled` also ends up here when the caller gave
-    // up first, and it is additionally what a failed media connect writes, so
-    // labelling that "no answer" would blame the callee for our own failure.
+    // Only `missed` counts. `cancelled` is us giving up first, and also what a
+    // failed media connect writes, so labelling that "no answer" would blame
+    // the callee for our own failure.
     final noAnswer = outgoing && call.state == CallState.missed;
 
     // The peer is whichever side we were not. The record carries the CALLER's
