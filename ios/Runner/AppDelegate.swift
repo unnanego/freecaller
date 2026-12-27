@@ -77,6 +77,11 @@ import flutter_callkit_incoming
       switch call.method {
       case "syncContacts":
         self?.syncContacts(call.arguments)
+        CarPlaySceneDelegate.refresh()
+        result(nil)
+      case "syncRecents":
+        CarPlayCalls.save(call.arguments)
+        CarPlaySceneDelegate.refresh()
         result(nil)
       case "ready":
         self?.dartReady = true
@@ -174,8 +179,27 @@ import flutter_callkit_incoming
 
   /// Entry point for both delivery paths (SceneDelegate and, on non-scene
   /// setups, application(_:continue:)).
-  func handleSiriStartCall(contactUid: String, video: Bool) {
-    let args: [String: Any] = ["contactUid": contactUid, "video": video]
+  /// `false` when the activity is not a request for a call.
+  @discardableResult
+  func handleStartCall(_ activity: NSUserActivity) -> Bool {
+    guard let intent = activity.interaction?.intent as? INStartCallIntent,
+      let person = intent.contacts?.first
+    else { return false }
+    let video = intent.callCapability == .videoCall
+    if let uid = person.customIdentifier, !uid.isEmpty {
+      // Siri: the extension resolved the name to one of our people.
+      startCall(["contactUid": uid, "video": video])
+      return true
+    }
+    // The Phone app's list: only the handle the call was reported with. Calls
+    // recorded by older versions carry it encrypted (see normalHandle).
+    guard var handle = person.personHandle?.value, !handle.isEmpty else { return false }
+    if let old = handle.getDecryptHandle()["handle"] as? String, !old.isEmpty { handle = old }
+    startCall(["handle": handle, "video": video])
+    return true
+  }
+
+  func startCall(_ args: [String: Any]) {
     if dartReady {
       intentsChannel?.invokeMethod("startCall", arguments: args)
     } else {
@@ -188,12 +212,7 @@ import flutter_callkit_incoming
     continue userActivity: NSUserActivity,
     restorationHandler: @escaping ([UIUserActivityRestoring]?) -> Void
   ) -> Bool {
-    if let intent = userActivity.interaction?.intent as? INStartCallIntent,
-      let uid = intent.contacts?.first?.customIdentifier
-    {
-      handleSiriStartCall(contactUid: uid, video: intent.callCapability == .videoCall)
-      return true
-    }
+    if handleStartCall(userActivity) { return true }
     return super.application(
       application, continue: userActivity, restorationHandler: restorationHandler)
   }
@@ -249,8 +268,8 @@ import flutter_callkit_incoming
   /// Start the Flutter engine that the scene would otherwise start. Asking for
   /// a registrar is what makes FlutterAppDelegate create and run it; when a
   /// scene does come up, its view controller adopts this same engine.
-  private func startEngineWithoutScene() {
-    guard !engineSetUp, let registrar = registrar(forPlugin: "FreecallerApp") else { return }
+  func startEngineWithoutScene() {
+    guard engineCanRun, !engineSetUp, let registrar = registrar(forPlugin: "FreecallerApp") else { return }
     setUpEngine(registry: self, messenger: registrar.messenger())
   }
 
@@ -338,12 +357,17 @@ import flutter_callkit_incoming
     }
 
     let isVideo = (payloadDict["video"] as? String) == "true"
+    // What the Phone app files the call under, and hands back when it is tapped
+    // there. Same as _params in call_ui_callkit.dart.
+    let phone = payloadDict["callerPhone"] as? String ?? ""
     let callData = flutter_callkit_incoming.Data(args: [
       // The string as the server sent it, not uuid.uuidString (which is
       // upper-case): Dart matches events to its session by this exact id.
       "id": callId,
       "nameCaller": callerName ?? appName,
-      "handle": payloadDict["callerPhone"] as? String ?? "",
+      "handle": phone.isEmpty ? payloadDict["callerId"] as? String ?? "" : phone,
+      "handleType": phone.isEmpty ? "generic" : "number",
+      "normalHandle": 1,
       "appName": appName,
       // A call reported as video makes iOS open the app on answer — landing on
       // our in-call screen with the video button instead of the native UI — so
@@ -370,7 +394,7 @@ import flutter_callkit_incoming
 
     // Launched by this very push, with no scene and so no Flutter: start it, or
     // an answer on the lock screen would have nobody to join the call.
-    if engineCanRun { startEngineWithoutScene() }
+    startEngineWithoutScene()
   }
 
   // MARK: - CallkitIncomingAppDelegate (CXProvider forwarding)

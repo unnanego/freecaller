@@ -102,6 +102,7 @@ class _SignedInShellState extends State<SignedInShell> with WidgetsBindingObserv
   /// Address-book discovery: who this phone has saved AND is on the app.
   List<Contact> _discovered = const [];
   List<CallDoc> _recents = const [];
+  final _recentsLoaded = Completer<void>();
   ContactNames _names = ContactNames.empty;
   String? _signInEmail;
   bool _bootstrapFailed = false;
@@ -200,6 +201,33 @@ class _SignedInShellState extends State<SignedInShell> with WidgetsBindingObserv
       );
     }
     _s.intents.syncContacts(byUid.values.toList());
+    _syncRecents(); // the same names
+  }
+
+  /// The call history for the car's screen, worded as on the phone's own.
+  void _syncRecents() {
+    final loc = AppLocalizations.of(context);
+    if (loc == null) return;
+    _s.intents.syncRecents([
+      for (final call in _recents)
+        RecentCallEntry.of(call, myUid: widget.uid, names: _names, loc: loc),
+    ]);
+  }
+
+  /// Every call starts here. The history knows neither the number of someone we
+  /// called nor always their name, and the iPhone's own call list needs both.
+  void _startCall(Contact contact, {required bool video}) {
+    final known = [..._contacts, ..._discovered]
+        .where((c) => c.uid == contact.uid)
+        .firstOrNull;
+    _engine?.startCall(
+      Contact(
+        uid: contact.uid,
+        displayName: _names.resolve(contact.uid, contact.displayName),
+        phone: contact.phone.isEmpty ? known?.phone ?? '' : contact.phone,
+      ),
+      video: video,
+    );
   }
 
   void _bootstrap() {
@@ -307,23 +335,18 @@ class _SignedInShellState extends State<SignedInShell> with WidgetsBindingObserv
       }
     });
 
-    _siriSub = _s.intents.startCallRequests.listen((request) {
+    _siriSub = _s.intents.startCallRequests.listen((request) async {
+      // Tapped in the Phone app, which may have started us just now: the
+      // history says who called and whether it was video, so give it a moment.
+      if (request.handle.isNotEmpty) {
+        await _recentsLoaded.future
+            .timeout(const Duration(seconds: 3), onTimeout: () {});
+        if (!mounted) return;
+      }
       // Same two sources the vocabulary was built from, or Siri could match a
       // name it was taught and then fail to find the person behind it.
-      final match = [..._contacts, ..._discovered]
-          .where((c) => c.uid == request.contactUid);
-      if (match.isNotEmpty) {
-        // The roster carries the name they gave themselves; show ours.
-        final contact = match.first;
-        engine.startCall(
-          Contact(
-            uid: contact.uid,
-            displayName: _names.resolve(contact.uid, contact.displayName),
-            phone: contact.phone,
-          ),
-          video: request.video,
-        );
-      }
+      final call = request.resolve([..._contacts, ..._discovered], _recents);
+      if (call != null) _startCall(call.contact, video: call.video);
     });
 
     // Android foreground: VoIP-style pushes only arrive via FCM here; show
@@ -349,6 +372,8 @@ class _SignedInShellState extends State<SignedInShell> with WidgetsBindingObserv
 
     _recentSub = _s.calls.watchRecent(widget.uid).listen((recent) {
       setState(() => _recents = recent);
+      if (!_recentsLoaded.isCompleted) _recentsLoaded.complete();
+      _syncRecents();
     }, onError: (Object e) => log('recent calls', error: e));
   }
 
@@ -373,6 +398,7 @@ class _SignedInShellState extends State<SignedInShell> with WidgetsBindingObserv
     _keepNames(ContactNames.forgetSaved());
     try {
       _s.intents.syncContacts(const []);
+      _s.intents.syncRecents(const []);
     } catch (e) {
       log('clearing Siri contacts failed', error: e);
     }
@@ -493,7 +519,7 @@ class _SignedInShellState extends State<SignedInShell> with WidgetsBindingObserv
       avatars: avatars,
       signInEmail: _signInEmail,
       discovery: _s.discovery,
-      onCall: (contact, {required video}) => engine.startCall(contact, video: video),
+      onCall: _startCall,
       onSignOut: _signOut,
       onSaveName: (name) => _s.users.updateDisplayName(profile.uid, name),
       onSavePhone: (phone) => _s.users.updatePhone(profile.uid, phone),

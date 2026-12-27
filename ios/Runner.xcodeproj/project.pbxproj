@@ -14,6 +14,7 @@
 		202B6F3C97D36B5B75A3DBEA /* FreecallerWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = F59DA8CE42116BAA492D11E4 /* FreecallerWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		20BAD139C70E50BDC976BCCB /* Pods_RunnerTests.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 09CD6E28C2F1FAC6B9A92569 /* Pods_RunnerTests.framework */; };
 		20F58771ECD94FC66CFDF545 /* OpusCodec.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD634BCF7F7F76A8B70BC9B3 /* OpusCodec.swift */; };
+		29CCFA584ADC91906DE7E9F2 /* CarPlaySceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 030787DCDF15E010E4EB8307 /* CarPlaySceneDelegate.swift */; };
 		2EC9D4A531534DC4CC8ED276 /* CallController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1CFB21B6C7E60594646DD28 /* CallController.swift */; };
 		331C808B294A63AB00263BE5 /* RunnerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 331C807B294A618700263BE5 /* RunnerTests.swift */; };
 		381B213A67649FA5E1E37CC8 /* Views.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74328256053A96442650E8CC /* Views.swift */; };
@@ -101,12 +102,14 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		030787DCDF15E010E4EB8307 /* CarPlaySceneDelegate.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CarPlaySceneDelegate.swift; sourceTree = "<group>"; };
 		09CD6E28C2F1FAC6B9A92569 /* Pods_RunnerTests.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_RunnerTests.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		0EFA6B919587E1F11A2C288F /* Pods_Runner.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_Runner.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		1498D2321E8E86230040F4C2 /* GeneratedPluginRegistrant.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GeneratedPluginRegistrant.h; sourceTree = "<group>"; };
 		1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = GeneratedPluginRegistrant.m; sourceTree = "<group>"; };
 		20468FEE5105BAD37C1D20CC /* PocketBase.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PocketBase.swift; sourceTree = "<group>"; };
 		207DF76B69A00707C1556772 /* Pods-Runner.profile.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Runner.profile.xcconfig"; path = "Target Support Files/Pods-Runner/Pods-Runner.profile.xcconfig"; sourceTree = "<group>"; };
+		2A3F221FE5B4DB39BF0EABAA /* RunnerCarPlay.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = RunnerCarPlay.entitlements; sourceTree = "<group>"; };
 		2BFCD51A0F5D7F4A9D454CA6 /* Pods-RunnerTests.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-RunnerTests.release.xcconfig"; path = "Target Support Files/Pods-RunnerTests/Pods-RunnerTests.release.xcconfig"; sourceTree = "<group>"; };
 		326E30982C4D7B061F49A8B1 /* JitterBuffer.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = JitterBuffer.swift; sourceTree = "<group>"; };
 		331C807B294A618700263BE5 /* RunnerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunnerTests.swift; sourceTree = "<group>"; };
@@ -305,6 +308,8 @@
 				7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */,
 				F1A7C0DE0000000000000002 /* WatchSync.swift */,
 				74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */,
+				030787DCDF15E010E4EB8307 /* CarPlaySceneDelegate.swift */,
+				2A3F221FE5B4DB39BF0EABAA /* RunnerCarPlay.entitlements */,
 			);
 			path = Runner;
 			sourceTree = "<group>";
@@ -612,6 +617,7 @@
 				1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */,
 				7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */,
 				F1A7C0DE0000000000000001 /* WatchSync.swift in Sources */,
+				29CCFA584ADC91906DE7E9F2 /* CarPlaySceneDelegate.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

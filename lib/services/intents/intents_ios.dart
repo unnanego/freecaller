@@ -36,10 +36,12 @@ class IosIntentsBridge implements IntentsBridge {
 
   void _addRequest(dynamic arguments) {
     final args = arguments as Map?;
-    final uid = args?['contactUid'] as String?;
-    if (uid == null || uid.isEmpty) return;
+    final uid = args?['contactUid'] as String? ?? '';
+    final handle = args?['handle'] as String? ?? '';
+    if (uid.isEmpty && handle.isEmpty) return;
     _requests.add(OutgoingCallRequest(
       contactUid: uid,
+      handle: handle,
       video: args?['video'] == true,
     ));
   }
@@ -65,6 +67,26 @@ class IosIntentsBridge implements IntentsBridge {
       });
     } on PlatformException catch (e) {
       log('syncContacts failed', error: e);
+    }
+  }
+
+  @override
+  Future<void> syncRecents(List<RecentCallEntry> recents) async {
+    try {
+      await _channel.invokeMethod('syncRecents', {
+        'recents': [
+          for (final r in recents)
+            {
+              'uid': r.uid,
+              'name': r.name,
+              'detail': r.detail,
+              'missed': r.missed,
+              'at': (r.at?.millisecondsSinceEpoch ?? 0) / 1000,
+            },
+        ],
+      });
+    } on PlatformException catch (e) {
+      log('syncRecents failed', error: e);
     }
   }
 }

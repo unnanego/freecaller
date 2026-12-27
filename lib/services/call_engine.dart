@@ -333,6 +333,7 @@ class CallEngine extends ChangeNotifier {
       await _clearStaleNativeCalls(callId);
       await _callUi.startOutgoing(CallDisplay(
         callId: callId,
+        peerUid: contact.uid,
         peerName: contact.displayName,
         peerPhone: contact.phone,
         isVideo: video,

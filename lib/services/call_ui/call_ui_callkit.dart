@@ -125,7 +125,10 @@ class CallKitCallUi implements CallUi {
         id: call.callId,
         nameCaller: name,
         appName: 'Звонилка',
-        handle: call.peerPhone,
+        // What the iPhone's Phone app files the call under and hands back when
+        // it is tapped there (OutgoingCallRequest.handle). AppDelegate builds
+        // the same for calls that arrive by push.
+        handle: call.peerPhone.isEmpty ? call.peerUid : call.peerPhone,
         type: call.isVideo ? 1 : 0,
         duration: Config.ringTimeout.inMilliseconds,
         android: const AndroidParams(
@@ -138,7 +141,10 @@ class CallKitCallUi implements CallUi {
           isShowFullLockedScreen: true,
         ),
         ios: IOSParams(
-          handleType: 'generic',
+          handleType: call.peerPhone.isEmpty ? 'generic' : 'number',
+          // As it is. By default the plugin encrypts it, and the Phone app
+          // showed that as a "social profile" nobody could call.
+          normalHandle: 1,
           supportsVideo: call.isVideo,
           maximumCallGroups: 1,
           maximumCallsPerCallGroup: 1,
