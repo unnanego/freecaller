@@ -286,6 +286,12 @@ routerAdd(
     // which is nothing next to "install an app you have not heard of"; a code
     // that is always expired on arrival teaches people to distrust the one that
     // isn't. They get a fresh one the moment they ask for it.
+    //
+    // The App Store address has no country in it, so it opens the store of
+    // whatever country the reader's phone is set to.
+    const APP_STORE = "https://apps.apple.com/app/id6790125928"
+    const GOOGLE_PLAY =
+      "https://play.google.com/store/apps/details?id=com.unnanego.freecaller"
     let emailed = false
     try {
       const settings = $app.settings()
@@ -304,8 +310,13 @@ routerAdd(
             "<p>" +
             (inviterName ? esc(inviterName) + " приглашает вас" : "Вас пригласили") +
             " в «Звонилку» — приложение для звонков близким.</p>" +
-            "<p>Установите приложение и на первом экране введите этот адрес " +
-            "почты:</p>" +
+            "<p>1. Установите приложение (в магазине оно называется " +
+            "Freecaller):</p>" +
+            '<p style="font-size:18px"><a href="' + APP_STORE + '">' +
+            "Скачать для iPhone — App Store</a></p>" +
+            '<p style="font-size:18px"><a href="' + GOOGLE_PLAY + '">' +
+            "Скачать для Android — Google Play</a></p>" +
+            "<p>2. На первом экране введите этот адрес почты:</p>" +
             '<p style="font-size:20px"><strong>' + esc(email) + "</strong></p>" +
             "<p>Мы сразу пришлём сюда код для входа — пароль не нужен.</p>",
         }),
