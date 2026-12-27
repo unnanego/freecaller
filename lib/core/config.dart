@@ -16,6 +16,10 @@ abstract final class Config {
   /// land in time to matter, and the sweep closes the record server-side.
   static const teardownWriteTimeout = Duration(seconds: 5);
 
+  /// How long an iPhone waits for the cancel push to end a ring that the call
+  /// record already says is over. It is normally one to three seconds behind.
+  static const cancelPushGrace = Duration(seconds: 5);
+
   /// Ceiling on fetching a room token. The server answers in ~50 ms; a request
   /// still open after this is on a dead network, and waiting on it held the
   /// call on «Соединение…» with nothing to end it.

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart' hide EnginePhase;
+import 'package:freecaller/core/config.dart';
 import 'package:freecaller/data/call_repo.dart';
 import 'package:freecaller/data/models.dart';
 import 'package:freecaller/services/call_engine.dart';
@@ -55,20 +56,27 @@ class _LiveKit implements LiveKitService {
 }
 
 class _Ui implements CallUi {
-  _Ui({required this.answeredAsVideo});
+  _Ui({required this.answeredAsVideo, this.accepted = true});
   final bool answeredAsVideo;
+  final bool accepted;
+  bool up = true;
+  final ended = <String>[];
+  @override
+  Future<void> end(String callId, EndReason reason) async => ended.add(callId);
+  @override
+  Future<void> endStaleCalls(String keepCallId) async {}
   @override
   Stream<CallUiEvent> get events => const Stream.empty();
   @override
   void replayBuffered() {}
   @override
   Future<List<CallDisplay>> activeCalls() async => [
-        CallDisplay(
+        if (up) CallDisplay(
           callId: 'c1',
           peerName: '',
           peerPhone: '',
           isVideo: answeredAsVideo,
-          accepted: true,
+          accepted: accepted,
         ),
       ];
   @override
@@ -151,5 +159,49 @@ void main() {
     final (engine, _, livekit) = await inCall(answeredAsVideo: false, nowVideo: true);
     expect(engine.cameraOff, isTrue);
     expect(livekit.camera, isFalse);
+  });
+
+  group('a ring closed elsewhere', () {
+    /// A ringing engine whose caller has just given up.
+    Future<_Ui> cancelled(TargetPlatform platform) async {
+      debugDefaultTargetPlatformOverride = platform;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final calls = _Calls(doc(video: false, state: CallState.ringing));
+      final ui = _Ui(answeredAsVideo: false, accepted: false);
+      final engine = CallEngine(
+        calls: calls,
+        livekit: _LiveKit(),
+        callUi: ui,
+        myUid: 'me',
+        myName: '',
+        myPhone: '',
+      );
+      await engine.init();
+      expect(engine.phase, EnginePhase.incoming);
+      calls.watch.add(doc(video: false, state: CallState.cancelled));
+      // Real time: tearing down stops a real audio player, on real timers.
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(engine.phase, EnginePhase.idle);
+      return ui;
+    }
+
+    test('iPhone: left for the cancel push, which ends it', () async {
+      final ui = await cancelled(TargetPlatform.iOS);
+      expect(ui.ended, isEmpty);
+      ui.up = false; // the push arrived
+      await Future<void>.delayed(Config.cancelPushGrace);
+      expect(ui.ended, isEmpty);
+    });
+
+    test('iPhone: ended by us if no push comes', () async {
+      final ui = await cancelled(TargetPlatform.iOS);
+      await Future<void>.delayed(Config.cancelPushGrace);
+      expect(ui.ended, ['c1']);
+    });
+
+    test('Android: ended at once', () async {
+      final ui = await cancelled(TargetPlatform.android);
+      expect(ui.ended, ['c1']);
+    });
   });
 }

@@ -750,6 +750,29 @@ class CallEngine extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Let go of a ring that was closed elsewhere: the caller gave up, nobody
+  /// answered in time, or another device took the call.
+  ///
+  /// On iOS the ring itself is left for the cancel push, which is a second or
+  /// two behind the record we just read. Every such push must show a call; if
+  /// the ring is still up it ends that one unseen, but if we had already ended
+  /// it the same call flashed up again. If no push comes, end it ourselves.
+  Future<void> _dropRing(String callId, CallOutcome outcome) async {
+    if (defaultTargetPlatform != TargetPlatform.iOS) {
+      return _teardown(outcome);
+    }
+    Timer(Config.cancelPushGrace, () async {
+      try {
+        final active = await _callUi.activeCalls();
+        if (_owns(callId) || !active.any((c) => c.callId.toLowerCase() == callId.toLowerCase())) return;
+        await _callUi.end(callId, EndReason.remote);
+      } catch (e) {
+        log('ending leftover ring $callId failed', error: e);
+      }
+    });
+    await _teardown(outcome, endNativeCall: false);
+  }
+
   void _watchDoc(String callId) {
     _docWatch?.cancel();
     _docWatch = _calls.watchCall(callId).listen((doc) async {
@@ -778,7 +801,7 @@ class CallEngine extends ChangeNotifier {
             // caller's cancel and the timeout are pushed, so this ring would
             // otherwise stay up — and block startCall — until that call ends.
             // Nothing to write; the call is live and theirs.
-            await _teardown(CallOutcome.none);
+            await _dropRing(callId, CallOutcome.none);
           }
         case CallState.declined:
           if (_phase == EnginePhase.dialing) {
@@ -786,10 +809,12 @@ class CallEngine extends ChangeNotifier {
           }
         case CallState.cancelled:
           if (_phase == EnginePhase.incoming) {
-            await _teardown(CallOutcome.none);
+            await _dropRing(callId, CallOutcome.none);
           }
         case CallState.missed:
-          if (_phase != EnginePhase.idle) {
+          if (_phase == EnginePhase.incoming) {
+            await _dropRing(callId, CallOutcome.noAnswer);
+          } else if (_phase != EnginePhase.idle) {
             await _teardown(CallOutcome.noAnswer);
           }
         case CallState.ended:
