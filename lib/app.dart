@@ -200,7 +200,14 @@ class _SignedInShellState extends State<SignedInShell> with WidgetsBindingObserv
         phone: c.phone,
       );
     }
-    _s.intents.syncContacts(byUid.values.toList());
+    _s.intents.syncContacts(
+      byUid.values.toList(),
+      // What the Contacts tab lists. Without access to the address book there
+      // is no such list, and everyone we know of is better than nobody.
+      listed: {
+        for (final c in _discovered.isEmpty ? _contacts : _discovered) c.uid,
+      },
+    );
     _syncRecents(); // the same names
   }
 

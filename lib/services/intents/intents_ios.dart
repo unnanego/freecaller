@@ -57,12 +57,17 @@ class IosIntentsBridge implements IntentsBridge {
   }
 
   @override
-  Future<void> syncContacts(List<Contact> contacts) async {
+  Future<void> syncContacts(List<Contact> contacts, {Set<String> listed = const {}}) async {
     try {
       await _channel.invokeMethod('syncContacts', {
         'contacts': [
           for (final c in contacts)
-            {'uid': c.uid, 'displayName': c.displayName, 'phone': c.phone},
+            {
+              'uid': c.uid,
+              'displayName': c.displayName,
+              'phone': c.phone,
+              'listed': listed.contains(c.uid),
+            },
         ],
       });
     } on PlatformException catch (e) {

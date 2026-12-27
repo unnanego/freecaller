@@ -15,6 +15,7 @@ struct CarPlayCalls {
   struct Person: Codable {
     let uid: String
     let displayName: String
+    let listed: Bool?
   }
 
   private static func file(_ name: String) -> URL? {
@@ -38,9 +39,10 @@ struct CarPlayCalls {
 
   static var recents: [Entry] { load("recents.json") }
 
-  /// The snapshot syncContacts writes for Siri.
+  /// The people in the phone's Contacts tab, out of the snapshot syncContacts
+  /// writes for Siri.
   static var people: [Person] {
-    (load(AppDelegate.contactsFile) as [Person]).sorted {
+    (load(AppDelegate.contactsFile) as [Person]).filter { $0.listed ?? true }.sorted {
       $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending
     }
   }

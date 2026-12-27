@@ -89,8 +89,7 @@
 		<false/>
 		<key>UISceneConfigurations</key>
 		<dict>
-			<!-- The car's screen. Only used once the app is signed with the
-			     CarPlay entitlement, see docs/carplay.md. -->
+			<!-- The car's screen, see docs/carplay.md. -->
 			<key>CPTemplateApplicationSceneSessionRoleApplication</key>
 			<array>
 				<dict>

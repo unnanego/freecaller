@@ -104,8 +104,9 @@ abstract class IntentsBridge {
   /// video-call phrasing sets [OutgoingCallRequest.video]).
   Stream<OutgoingCallRequest> get startCallRequests;
 
-  /// Publishes the roster to the OS layer whenever it changes.
-  Future<void> syncContacts(List<Contact> contacts);
+  /// Publishes the roster to the OS layer whenever it changes. Siri knows all
+  /// of them; the car's screen shows only those [listed], by uid.
+  Future<void> syncContacts(List<Contact> contacts, {Set<String> listed = const {}});
 
   /// Publishes the call history, for the car's screen (CarPlay).
   Future<void> syncRecents(List<RecentCallEntry> recents);
@@ -120,7 +121,7 @@ class NoopIntentsBridge implements IntentsBridge {
   Stream<OutgoingCallRequest> get startCallRequests => const Stream.empty();
 
   @override
-  Future<void> syncContacts(List<Contact> contacts) async {}
+  Future<void> syncContacts(List<Contact> contacts, {Set<String> listed = const {}}) async {}
 
   @override
   Future<void> syncRecents(List<RecentCallEntry> recents) async {}
