@@ -681,7 +681,7 @@ class _InCallScreenState extends State<InCallScreen> {
     );
   }
 
-  /// Voice call → turn on video (publishes the camera; peer follows).
+  /// Voice call → turn on video (publishes our camera; the peer sees us, theirs stays off).
   Widget _videoModeButton(AppLocalizations loc) {
     return _RoundControl(
       label: loc.turnOnVideo,

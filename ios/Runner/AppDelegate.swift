@@ -56,11 +56,23 @@ import flutter_callkit_incoming
   }
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
-    GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    setUpEngine(
+      registry: engineBridge.pluginRegistry,
+      messenger: engineBridge.applicationRegistrar.messenger())
+  }
+
+  /// Once per launch: by the scene, or before it by startEngineWithoutScene —
+  /// and then the scene's own callback, for the same engine, has nothing to do.
+  private var engineSetUp = false
+
+  private func setUpEngine(registry: FlutterPluginRegistry, messenger: FlutterBinaryMessenger) {
+    if engineSetUp { return }
+    engineSetUp = true
+    GeneratedPluginRegistrant.register(with: registry)
 
     let channel = FlutterMethodChannel(
       name: "freecaller/intents",
-      binaryMessenger: engineBridge.applicationRegistrar.messenger())
+      binaryMessenger: messenger)
     channel.setMethodCallHandler { [weak self] call, result in
       switch call.method {
       case "syncContacts":
@@ -92,7 +104,7 @@ import flutter_callkit_incoming
     // activated — hence Dart re-applying on audioSessionActivated.
     let locks = FlutterMethodChannel(
       name: "freecaller/call_locks",
-      binaryMessenger: engineBridge.applicationRegistrar.messenger())
+      binaryMessenger: messenger)
     locks.setMethodCallHandler { call, result in
       switch call.method {
       case "setSpeaker":
@@ -221,6 +233,27 @@ import flutter_callkit_incoming
     }
   }
 
+  /// Whether the phone is locked AND this process can run a call without being
+  /// opened. (Protected data is unavailable from about ten seconds after
+  /// locking; a ring in that gap just prompts to unlock, as a video call does.)
+  private var canAnswerWithoutUnlocking: Bool {
+    !UIApplication.shared.isProtectedDataAvailable && engineCanRun
+  }
+
+  /// Whether Dart, which is what joins a call, can do so right now. It needs the
+  /// stored session: that is missing when signed out, and unreadable between a
+  /// restart of the phone and its first unlock. Dart must not be started then —
+  /// it would take the phone for a signed-out one.
+  private var engineCanRun: Bool { WatchSync.hasStoredSession }
+
+  /// Start the Flutter engine that the scene would otherwise start. Asking for
+  /// a registrar is what makes FlutterAppDelegate create and run it; when a
+  /// scene does come up, its view controller adopts this same engine.
+  private func startEngineWithoutScene() {
+    guard !engineSetUp, let registrar = registrar(forPlugin: "FreecallerApp") else { return }
+    setUpEngine(registry: self, messenger: registrar.messenger())
+  }
+
   /// The name this phone's owner saved the caller under, if any; the push only
   /// carries what callers call themselves. Written by Dart (ContactNames.save),
   /// read here directly because Dart may not be running. Nil before the first
@@ -312,12 +345,19 @@ import flutter_callkit_incoming
       "nameCaller": callerName ?? appName,
       "handle": payloadDict["callerPhone"] as? String ?? "",
       "appName": appName,
-      // Always report the call as video-capable so iOS foregrounds the app on
-      // answer (even from the lock screen) — landing on our in-call screen with
-      // the video button instead of the native UI. The real voice/video mode
-      // (and audio routing below) still comes from the call doc.
-      "type": 1,
-      "duration": 45000,
+      // A call reported as video makes iOS open the app on answer — landing on
+      // our in-call screen with the video button instead of the native UI — so
+      // voice calls are normally reported as video too. On a locked phone that
+      // costs a Face ID or passcode prompt, so there a voice call is reported
+      // as what it is. The real voice/video mode (and audio routing below)
+      // still comes from the call doc.
+      "type": isVideo || !canAnswerWithoutUnlocking ? 1 : 0,
+      "extra": ["video": isVideo],
+      // Longer than the caller waits (45 s, counted from a little later than
+      // this ring started), so that it is their cancel push that ends the ring.
+      // At 45 s here the ring was gone when the cancel came, and Apple's rule
+      // that every push shows a call made it flash up as a second one.
+      "duration": 55000,
       "supportsVideo": true,
       "maximumCallGroups": 1,
       "supportsDTMF": false,
@@ -327,6 +367,10 @@ import flutter_callkit_incoming
       "audioSessionMode": isVideo ? "videoChat" : "voiceChat",
     ])
     plugin.showCallkitIncoming(callData, fromPushKit: true, completion: completion)
+
+    // Launched by this very push, with no scene and so no Flutter: start it, or
+    // an answer on the lock screen would have nobody to join the call.
+    if engineCanRun { startEngineWithoutScene() }
   }
 
   // MARK: - CallkitIncomingAppDelegate (CXProvider forwarding)

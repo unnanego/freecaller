@@ -86,7 +86,8 @@ class CallEngine extends ChangeNotifier {
   bool get reconnecting => _reconnecting;
   bool _reconnecting = false;
 
-  /// Whether the user has stopped their own camera inside a video call.
+  /// Whether our own camera is off inside a video call: the user stopped it,
+  /// or the peer turned video on and the user has not joined in (yet).
   bool get cameraOff => _cameraOff;
 
   /// When the CURRENT call became connected, or null if none is.
@@ -166,6 +167,8 @@ class CallEngine extends ChangeNotifier {
               continue;
             }
             _adoptIncoming(doc);
+            // Answered as a voice call, and the peer has turned video on since.
+            if (doc.isVideo && !active.isVideo) _cameraOff = true;
             await _join(doc.callId);
           } else if (doc.state == CallState.ringing && doc.calleeId == _myUid) {
             if (active.accepted) {
@@ -716,13 +719,13 @@ class CallEngine extends ChangeNotifier {
 
   Future<void> switchCamera() => _livekit.switchCamera();
 
-  /// Switch this call between voice and video mid-call. Publishes/stops the
+  /// Switch this call between voice and video mid-call. Publishes/stops our
   /// camera, re-routes audio, and mirrors isVideo to the call doc so the peer
-  /// follows.
+  /// follows — to the video screen, but with THEIR camera left off.
   Future<void> setVideo(bool video) async {
     final s = _session;
     if (s == null || _phase != EnginePhase.inCall || s.isVideo == video) return;
-    await _applyVideo(video);
+    await _applyVideo(video, byPeer: false);
     try {
       await _calls.setVideo(s.callId, video);
     } catch (e) {
@@ -731,15 +734,18 @@ class CallEngine extends ChangeNotifier {
   }
 
   /// Apply a voice/video mode locally: camera on/off, audio route, session+UI.
-  Future<void> _applyVideo(bool video) async {
+  ///
+  /// Only the user's own tap may start their camera. When the peer turns video
+  /// on we show their picture and leave ours off until the user turns it on:
+  /// following with the camera too put people on screen without asking them.
+  Future<void> _applyVideo(bool video, {required bool byPeer}) async {
     final s = _session;
     if (s == null) return;
     _session = s.copyWith(isVideo: video);
-    // Entering video mode always starts with the camera live, whoever asked
-    // for it — a stale "camera off" from earlier in the call would otherwise
-    // make turning video on look broken.
-    if (video) _cameraOff = false;
-    await _livekit.setCameraEnabled(video);
+    // Decided afresh on every switch: a stale "camera off" from earlier in the
+    // call would otherwise make turning video on look broken.
+    _cameraOff = video && byPeer;
+    await _livekit.setCameraEnabled(video && !byPeer);
     await _livekit.setSpeaker(video);
     notifyListeners();
   }
@@ -795,7 +801,7 @@ class CallEngine extends ChangeNotifier {
       if (_phase == EnginePhase.inCall &&
           _session != null &&
           doc.isVideo != _session!.isVideo) {
-        await _applyVideo(doc.isVideo);
+        await _applyVideo(doc.isVideo, byPeer: true);
       }
     });
   }

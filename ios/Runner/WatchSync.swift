@@ -107,6 +107,9 @@ final class WatchSync: NSObject, WCSessionDelegate {
     let displayName: String
   }
 
+  /// Whether this phone is signed in, as far as can be read right now.
+  static var hasStoredSession: Bool { storedAuth() != nil }
+
   private static func storedAuth() -> StoredAuth? {
     guard let raw = UserDefaults.standard.string(forKey: "flutter.pbAuth"),
       let data = raw.data(using: .utf8),

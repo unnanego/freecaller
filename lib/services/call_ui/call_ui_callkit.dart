@@ -270,7 +270,9 @@ class CallKitCallUi implements CallUi {
           callId: call.id,
           peerName: call.nameCaller ?? '',
           peerPhone: call.handle ?? '',
-          isVideo: call.type == 1,
+          // iOS rings voice calls as video too (AppDelegate), and says which
+          // it really is on the side.
+          isVideo: call.extra?['video'] as bool? ?? call.type == 1,
           // The plugin records this when the user answers (Android:
           // addCall(..., isAccepted = true)). It is how a cold-started engine
           // learns that an answer it never saw has already happened.

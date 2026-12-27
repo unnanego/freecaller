@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:livekit_client/livekit_client.dart';
 
@@ -107,4 +109,25 @@ Future<void> main() async {
   );
 
   runApp(FreecallerApp(services: services));
+  if (Platform.isIOS) _buildWithoutScreen();
+}
+
+/// Build the widget tree when there is no screen to draw it on.
+///
+/// A push can start the app with the iPhone locked (AppDelegate,
+/// startEngineWithoutScene). The call engine is created by SignedInShell, so it
+/// needs that widget built — and with no display there are no frames, so nothing
+/// after the first build would ever happen and an answered call would stay
+/// silent. Push frames through by hand for the first seconds, which is all the
+/// start-up needs; a visible app gets its frames from the display.
+void _buildWithoutScreen() {
+  var left = 100;
+  Timer.periodic(const Duration(milliseconds: 200), (timer) {
+    final state = WidgetsBinding.instance.lifecycleState;
+    if (--left == 0 || state == AppLifecycleState.resumed) {
+      timer.cancel();
+    } else if (SchedulerBinding.instance.schedulerPhase == SchedulerPhase.idle) {
+      SchedulerBinding.instance.scheduleWarmUpFrame();
+    }
+  });
 }
