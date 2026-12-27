@@ -121,6 +121,41 @@ String initialsOf(String name) {
   return (parts.first.characters.first + parts[1].characters.first).toUpperCase();
 }
 
+/// Someone's initials, for centring in an avatar.
+///
+/// Archivo has no Cyrillic, so Russian initials come from the phone's own font,
+/// whose letters sit elsewhere in the line: centring the line leaves them
+/// visibly high. This box is only as tall as the capitals and stands them on
+/// its bottom edge, so whatever centres it centres the letters, in any font.
+class Initials extends StatelessWidget {
+  const Initials({super.key, required this.name, required this.size, this.color});
+
+  final String name;
+  final double size;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    // How tall a capital is, as a share of the font size: 0.69 to 0.72 in
+    // Archivo and in the iPhone and Android system fonts.
+    final capHeight = MediaQuery.textScalerOf(context).scale(size) * 0.71;
+    return SizedBox(
+      height: capHeight,
+      child: Baseline(
+        baseline: capHeight,
+        baselineType: TextBaseline.alphabetic,
+        child: Text(
+          initialsOf(name),
+          maxLines: 1,
+          softWrap: false,
+          overflow: TextOverflow.visible, // the line is taller than the box
+          style: Mod.tileInitials(size, color: color),
+        ),
+      ),
+    );
+  }
+}
+
 /// The square, bordered initials/avatar tile used across the app.
 ///
 /// Shows [imageUrl] when the person has a picture and falls back to their
@@ -140,10 +175,7 @@ class InitialsTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final initials = Text(
-      initialsOf(name),
-      style: Mod.tileInitials(size * 0.33),
-    );
+    final initials = Initials(name: name, size: size * 0.33);
     return Container(
       width: size,
       height: size,

@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:freecaller/l10n/app_localizations.dart';
 import 'package:livekit_client/livekit_client.dart';
 import 'package:proximity_sensor/proximity_sensor.dart';
@@ -66,6 +67,7 @@ class _InCallScreenState extends State<InCallScreen> {
   Future<void> _proximityWork = Future.value();
   final CallLocks _locks = CallLocks();
   bool _keepAwake = false;
+  bool _upright = false;
   // Video chrome (name/timer + controls) auto-hides a few seconds after it
   // appears and comes back on tap, like the native call apps.
   bool _controlsVisible = true;
@@ -89,6 +91,7 @@ class _InCallScreenState extends State<InCallScreen> {
     // Leaving the call screen with the flag still set would keep the phone
     // awake for good.
     _syncKeepAwake(false);
+    _syncUpright(false);
     super.dispose();
   }
 
@@ -179,6 +182,16 @@ class _InCallScreenState extends State<InCallScreen> {
     _locks.setKeepScreenOn(wantOn);
   }
 
+  /// Hold a voice call upright: there is nothing to turn the phone for, and on
+  /// its side the buttons had no room and covered the avatar. Video turns.
+  void _syncUpright(bool wantOn) {
+    if (wantOn == _upright) return;
+    _upright = wantOn;
+    // An empty list hands the choice back to the app's own settings.
+    SystemChrome.setPreferredOrientations(
+        wantOn ? const [DeviceOrientation.portraitUp] : const []);
+  }
+
   /// Run a repaint tick for as long as we're connected.
   ///
   /// The tick only asks for a rebuild — the elapsed value itself comes from the
@@ -221,6 +234,10 @@ class _InCallScreenState extends State<InCallScreen> {
     final isVideo = session?.isVideo ?? false;
     _syncProximity(!isVideo); // voice → screen-off near ear; video → keep on
     _syncKeepAwake(isVideo); // …and video must not dim while it is being watched
+    // Phones only, a folded iPhone Duo (466x678) among them. An unfolded one
+    // (959x674) and tablets have the room either way up, and upright may be
+    // sideways there.
+    _syncUpright(!isVideo && MediaQuery.sizeOf(context).shortestSide < 600);
     final dialing = engine.phase == EnginePhase.dialing;
     // Full spoken status for VoiceOver; the visual pieces are decoration.
     final reconnecting = engine.reconnecting;
@@ -243,11 +260,18 @@ class _InCallScreenState extends State<InCallScreen> {
       _hideTimer = null;
     }
 
-    return Scaffold(
-      backgroundColor: _Call.bgBottom,
-      body: isVideo
-          ? _videoCall(loc, name, sub, spoken)
-          : _voiceCall(loc, name, sub, spoken),
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      // A light clock and battery: this is the one dark screen in the app.
+      value: const SystemUiOverlayStyle(
+        statusBarBrightness: Brightness.dark, // iOS: what is behind them
+        statusBarIconBrightness: Brightness.light, // Android: the icons
+      ),
+      child: Scaffold(
+        backgroundColor: _Call.bgBottom,
+        body: isVideo
+            ? _videoCall(loc, name, sub, spoken)
+            : _voiceCall(loc, name, sub, spoken),
+      ),
     );
   }
 
@@ -267,23 +291,6 @@ class _InCallScreenState extends State<InCallScreen> {
             ),
           ),
         ),
-        // Faint accent glow behind the avatar.
-        Align(
-          alignment: const Alignment(0, -0.55),
-          child: Container(
-            width: 360,
-            height: 360,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: RadialGradient(
-                colors: [
-                  Mod.accent.withValues(alpha: 0.22),
-                  Mod.accent.withValues(alpha: 0.0),
-                ],
-              ),
-            ),
-          ),
-        ),
         SafeArea(
           child: Column(
             children: [
@@ -295,11 +302,35 @@ class _InCallScreenState extends State<InCallScreen> {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          _Avatar(
-                            name: name,
-                            size: 140,
-                            imageUrl: widget.avatars
-                                .urlFor(engine.session?.peerUid ?? ''),
+                          Stack(
+                            clipBehavior: Clip.none,
+                            children: [
+                              // Faint accent glow, around the avatar wherever
+                              // the layout puts it.
+                              Positioned.fill(
+                                left: -110,
+                                top: -110,
+                                right: -110,
+                                bottom: -110,
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    gradient: RadialGradient(
+                                      colors: [
+                                        Mod.accent.withValues(alpha: 0.22),
+                                        Mod.accent.withValues(alpha: 0.0),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              _Avatar(
+                                name: name,
+                                size: 140,
+                                imageUrl: widget.avatars
+                                    .urlFor(engine.session?.peerUid ?? ''),
+                              ),
+                            ],
                           ),
                           const SizedBox(height: Mod.s6),
                           Padding(
@@ -749,10 +780,8 @@ class _Avatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final initials = Text(
-      initialsOf(name),
-      style: Mod.tileInitials(size * 0.34, color: _Call.onDark),
-    );
+    final initials =
+        Initials(name: name, size: size * 0.34, color: _Call.onDark);
     return Container(
       width: size,
       height: size,

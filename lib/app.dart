@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart';
 import 'package:freecaller/l10n/app_localizations.dart';
 
 import 'core/log.dart';
@@ -57,6 +58,7 @@ class FreecallerApp extends StatelessWidget {
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       theme: Mod.theme(),
+      builder: (_, child) => darkStatusBar(child!),
       home: StreamBuilder(
         stream: services.auth.authState,
         builder: (context, snapshot) {
@@ -71,6 +73,16 @@ class FreecallerApp extends StatelessWidget {
     );
   }
 }
+
+/// A dark clock and battery on the app's light screens. It has to be said:
+/// without it they would stay light after a call (InCallScreen).
+Widget darkStatusBar(Widget child) => AnnotatedRegion<SystemUiOverlayStyle>(
+      value: const SystemUiOverlayStyle(
+        statusBarBrightness: Brightness.light,
+        statusBarIconBrightness: Brightness.dark,
+      ),
+      child: child,
+    );
 
 class ActivationScreenHost extends StatelessWidget {
   const ActivationScreenHost({super.key, required this.services});
