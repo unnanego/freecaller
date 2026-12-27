@@ -571,7 +571,13 @@ def send_one(cfg: dict, kind: str, call: dict, device: dict, deadline: float) ->
             # PushKit can dismiss the CallKit ring instead of letting it run
             # to the 45s timeout.
             body = (
-                {"callId": call_id, "cancel": "true"}
+                {
+                    "callId": call_id,
+                    "cancel": "true",
+                    # Shown if the ring this cancels is no longer up.
+                    "callerId": call.get("callerId", ""),
+                    "callerName": call.get("callerName", ""),
+                }
                 if kind == "cancel"
                 else {
                     "callId": call_id,

@@ -450,7 +450,14 @@ onRecordAfterUpdateSuccess((e) => {
     if (devices.length > 0) {
       const job = {
         kind: "cancel",
-        call: { callId: e.record.id },
+        // Who it was from, too: an iPhone must show a call for every push, even
+        // a cancel whose ring is already gone, and with no name to show it was
+        // a call from «Звонилка».
+        call: {
+          callId: e.record.id,
+          callerId: e.record.get("callerId"),
+          callerName: e.record.get("callerName"),
+        },
         devices: devices.map((d) => ({
           id: d.id,
           platform: d.get("platform"),
@@ -552,7 +559,14 @@ onRecordAfterUpdateSuccess((e) => {
     if (devices.length > 0) {
       const job = {
         kind: "cancel",
-        call: { callId: e.record.id },
+        // Who it was from, too: an iPhone must show a call for every push, even
+        // a cancel whose ring is already gone, and with no name to show it was
+        // a call from «Звонилка».
+        call: {
+          callId: e.record.id,
+          callerId: e.record.get("callerId"),
+          callerName: e.record.get("callerName"),
+        },
         devices: devices.map((d) => ({
           id: d.id,
           platform: d.get("platform"),
