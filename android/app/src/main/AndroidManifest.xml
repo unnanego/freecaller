@@ -56,12 +56,12 @@
                 android:resource="@xml/photo_paths" />
         </provider>
 
+        <!-- Not showWhenLocked here: MainActivity asks for that itself, and only
+             during a call (setOverLockScreen). -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleInstance"
-            android:showWhenLocked="true"
-            android:turnScreenOn="true"
             android:taskAffinity=""
             android:theme="@style/LaunchTheme"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"

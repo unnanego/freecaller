@@ -1,5 +1,7 @@
 package com.unnanego.freecaller
 
+import android.app.Activity
+import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
@@ -7,11 +9,16 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.telecom.CallAudioState
 import android.util.Log
 import android.view.WindowManager
 import com.hiennv.flutter_callkit_incoming.CallkitConnection
+import com.hiennv.flutter_callkit_incoming.CallkitConstants
+import com.hiennv.flutter_callkit_incoming.TransparentActivity
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -38,13 +45,66 @@ class MainActivity : FlutterActivity() {
         )
     }
 
+    private val main = Handler(Looper.getMainLooper())
+
+    /// An answer that never becomes a call must not leave the app over the lock
+    /// screen.
+    private val answerCameToNothing = Runnable { setOverLockScreen(false) }
+
+    /// Sees the plugin's answer pass through on its way here. It has to be seen
+    /// before this activity is started: behind the lock screen it would be
+    /// started stopped, and would not hear of the answer until the unlock.
+    private val answerWatcher = object : Application.ActivityLifecycleCallbacks {
+        override fun onActivityCreated(activity: Activity, state: Bundle?) {
+            if (activity is TransparentActivity) showIfAnswering(activity.intent)
+        }
+        override fun onActivityStarted(activity: Activity) {}
+        override fun onActivityResumed(activity: Activity) {}
+        override fun onActivityPaused(activity: Activity) {}
+        override fun onActivityStopped(activity: Activity) {}
+        override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) {}
+        override fun onActivityDestroyed(activity: Activity) {}
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        application.registerActivityLifecycleCallbacks(answerWatcher)
+        if (savedInstanceState == null) showIfAnswering(intent) // started by the answer
+    }
+
+    private fun showIfAnswering(intent: Intent?) {
+        if (intent?.action != CallkitConstants.ACTION_CALL_ACCEPT) return
+        setOverLockScreen(true)
+        main.postDelayed(answerCameToNothing, 30_000)
+    }
+
+    /// Whether the app may cover the lock screen: only for the length of a call.
+    ///
+    /// It used to be allowed to always. A phone that is then unlocked with the
+    /// app on top (which answering a call does) stops drawing notification
+    /// banners, those of every app, until it is next locked: Android 17 goes on
+    /// believing that its notification window is covered. The next call rang
+    /// with nothing to see but a small icon in the status bar.
+    private fun setOverLockScreen(on: Boolean) {
+        main.removeCallbacks(answerCameToNothing)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(on)
+            setTurnScreenOn(on)
+        } else {
+            @Suppress("DEPRECATION")
+            val flags = WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            if (on) window.addFlags(flags) else window.clearFlags(flags)
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "freecaller/call_locks")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "acquire" -> { acquireLocks(); result.success(null) }
-                    "release" -> { releaseLocks(); result.success(null) }
+                    "acquire" -> { acquireLocks(); setOverLockScreen(true); result.success(null) }
+                    "release" -> { releaseLocks(); setOverLockScreen(false); result.success(null) }
                     "setKeepScreenOn" -> {
                         setKeepScreenOn(call.argument<Boolean>("on") ?: false)
                         result.success(null)
@@ -356,6 +416,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        application.unregisterActivityLifecycleCallbacks(answerWatcher)
+        main.removeCallbacks(answerCameToNothing)
         releaseLocks()
         super.onDestroy()
     }
