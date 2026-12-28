@@ -135,6 +135,11 @@ class CallSounds {
   Future<void> playEnded() async {
     try {
       await Future<void>.delayed(const Duration(milliseconds: 300));
+      // Not in CarPlay. Exclusive playback, below, makes the phone the lasting
+      // owner of the car's sound, where a call only borrows it; in calls placed
+      // after that the car's microphone mostly delivered nothing but zeros
+      // (Jaguar, 2026-12-28: 12 of 19 sound streams, against 0 of 7 before it).
+      if (await _native.carConnected()) return;
       // Same per-player rule as _applyContext: the global default does not
       // reach a player that already exists.
       final context = AudioContext(

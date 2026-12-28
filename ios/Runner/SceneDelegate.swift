@@ -21,6 +21,11 @@ class SceneDelegate: FlutterSceneDelegate {
     super.scene(scene, continue: userActivity)
   }
 
+  override func sceneWillResignActive(_ scene: UIScene) {
+    super.sceneWillResignActive(scene)
+    (UIApplication.shared.delegate as? AppDelegate)?.comeBackIfCovered()
+  }
+
   @discardableResult
   private func handleStartCall(_ activity: NSUserActivity) -> Bool {
     (UIApplication.shared.delegate as? AppDelegate)?.handleStartCall(activity) ?? false

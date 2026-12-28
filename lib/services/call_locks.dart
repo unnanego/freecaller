@@ -76,6 +76,17 @@ class CallLocks {
     }
   }
 
+  /// iOS only: whether the phone is connected to CarPlay.
+  Future<bool> carConnected() async {
+    if (defaultTargetPlatform != TargetPlatform.iOS) return false;
+    try {
+      return await _channel.invokeMethod<bool>('carConnected') ?? false;
+    } catch (e) {
+      log('asking whether a car is connected failed', error: e);
+      return false;
+    }
+  }
+
   /// iOS only: the tone a caller hears while waiting. See CallSounds.
   Future<void> setRingback(bool on) async {
     try {

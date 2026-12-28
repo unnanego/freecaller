@@ -1,6 +1,7 @@
 import AVFAudio
 import AVFoundation
 import CallKit
+import CarPlay
 import Flutter
 import Intents
 import PushKit
@@ -11,7 +12,7 @@ import livekit_client
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate,
-  PKPushRegistryDelegate, CallkitIncomingAppDelegate
+  PKPushRegistryDelegate, CallkitIncomingAppDelegate, CXCallObserverDelegate
 {
   static let appGroupId = "group.com.unnanego.freecaller"
   static let contactsFile = "contacts.json"
@@ -43,6 +44,7 @@ import livekit_client
     LiveKitPlugin.setEngineAvailability(isInputAvailable: false, isOutputAvailable: false)
 
     CallSoundLog.start()
+    callObserver.setDelegate(self, queue: nil)  // the main one
 
     // Before PushKit is armed, not after: a VoIP push can launch the app in the
     // background with no Flutter engine — and so no registered plugin — and the
@@ -134,6 +136,10 @@ import livekit_client
         self.allowSoundEngine(self.callAudioActive) { result($0) }
       case "microphoneAllowed":
         result(AppDelegate.microphoneAllowed)
+      case "carConnected":
+        let car = self?.isCarConnected ?? false
+        CallSoundLog.add("call over, in car=\(car)")
+        result(car)
       case "ringback":
         self?.setRingback((call.arguments as? [String: Any])?["on"] as? Bool ?? false)
         result(nil)
@@ -251,6 +257,39 @@ import livekit_client
     let known = Set(callObserver.calls.filter { !$0.hasEnded }.map { $0.uuid })
     posedAsVideo.formIntersection(known)
     if posed { posedAsVideo.insert(call) }
+  }
+
+  /// Our own calls, and when each was first seen. See comeBackIfCovered.
+  private var outgoingSeen = [UUID: Date]()
+
+  func callObserver(_ callObserver: CXCallObserver, callChanged call: CXCall) {
+    guard call.isOutgoing else { return }
+    if call.hasEnded {
+      outgoingSeen[call.uuid] = nil
+    } else if outgoingSeen[call.uuid] == nil {
+      outgoingSeen[call.uuid] = Date()
+    }
+  }
+
+  /// In the car, iOS can put its own call screen over ours just as a call
+  /// begins. For every outgoing call it tells that screen twice to get ready;
+  /// when the second time comes late (redialling within seconds of the last
+  /// call), it is taken for a tap on the call indicator, and the screen opens.
+  /// That hides us, and a hidden app gets no camera: a video call from which the
+  /// other side saw nobody (2026-12-28).
+  ///
+  /// We are still in front for about half a second then, and may ask to stay.
+  /// Once per call, and only as it begins: later it is the user who leaves.
+  func comeBackIfCovered() {
+    guard isCarConnected,
+      let call = callObserver.calls.first(where: { $0.isOutgoing && !$0.hasEnded })
+    else { return }
+    let age = -(outgoingSeen[call.uuid] ?? Date()).timeIntervalSinceNow
+    guard age < 1, let url = URL(string: "freecaller://call") else { return }
+    outgoingSeen[call.uuid] = .distantPast
+    UIApplication.shared.open(url) { opened in
+      CallSoundLog.add("covered \(String(format: "%.2f", age)) s into the call, back in front=\(opened)")
+    }
   }
 
   static var microphoneAllowed: Bool {
@@ -420,7 +459,9 @@ import livekit_client
     }
 
     let isVideo = (payloadDict["video"] as? String) == "true"
-    let reportAsVideo = isVideo || !canAnswerWithoutUnlocking
+    let inCar = engineCanRun && isCarConnected
+    let reportAsVideo = isVideo || !(canAnswerWithoutUnlocking || inCar)
+    CallSoundLog.add("incoming, in car=\(inCar) reported as video=\(reportAsVideo)")
     notePosed(uuid, reportAsVideo && !isVideo)
     // What the Phone app files the call under, and hands back when it is tapped
     // there. Same as _params in call_ui_callkit.dart.
@@ -438,8 +479,9 @@ import livekit_client
       // our in-call screen with the video button instead of the native UI — so
       // voice calls are normally reported as video too. On a locked phone that
       // costs a Face ID or passcode prompt, so there a voice call is reported
-      // as what it is. The real voice/video mode (and audio routing below)
-      // still comes from the call doc.
+      // as what it is. So it is in the car, which has a call screen of its own
+      // but did not show it for these. The real voice/video mode (and audio
+      // routing below) still comes from the call doc.
       "type": reportAsVideo ? 1 : 0,
       "extra": ["video": isVideo, "callerId": payloadDict["callerId"] as? String ?? ""],
       // Longer than the caller waits (45 s, counted from a little later than
@@ -492,6 +534,17 @@ import livekit_client
     session.audioSessionDidDeactivate(audioSession)
     session.isAudioEnabled = false
     allowSoundEngine(false)
+  }
+
+  // MARK: - Calls placed in CarPlay
+
+  /// The sound goes to the car only while something plays, so its microphone
+  /// among the available ones and our own screen there count as well.
+  private var isCarConnected: Bool {
+    let session = AVAudioSession.sharedInstance()
+    return session.currentRoute.outputs.contains { $0.portType == .carAudio }
+      || (session.availableInputs ?? []).contains { $0.portType == .carAudio }
+      || UIApplication.shared.connectedScenes.contains { $0.session.role == .carTemplateApplication }
   }
 
   /// Starting or stopping the engine takes a moment, so not on the main thread;

@@ -133,3 +133,14 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
     return format.string(from: Date(timeIntervalSince1970: at))
   }
 }
+
+/// WebRTC, starting the camera, asks any one of the app's scenes which way up it
+/// is, taking it for the phone's own. In a car it can get CarPlay's, which does
+/// not know the question, and the app crashed (three times by 2026-12-28).
+extension CPTemplateApplicationScene {
+  @objc var interfaceOrientation: UIInterfaceOrientation {
+    UIApplication.shared.connectedScenes
+      .compactMap { ($0 as? UIWindowScene)?.interfaceOrientation }
+      .first { $0 != .unknown } ?? .portrait
+  }
+}

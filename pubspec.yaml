@@ -19,7 +19,7 @@ publish_to: "none"
 # 1.1.0+13 went up to the store as build 14. Build with
 # `--export-options-plist=ios/ExportOptions.plist` (see docs/RUNBOOK.md) so the
 # binary carries the number written here.
-version: 1.1.9+29
+version: 1.1.9+40
 
 environment:
   sdk: ^3.12.0
@@ -74,6 +74,13 @@ dependency_overrides:
   # believing it. See third_party/flutter_callkit_incoming.
   flutter_callkit_incoming:
     path: third_party/flutter_callkit_incoming
+
+  # Vendored flutter_webrtc 1.8.0 (without example, test and Documentation) + ONE
+  # patched method, FlutterRTCVideoRenderer.Dispose: upstream blocks Android's
+  # main thread there, which could freeze the app at the end of a video call.
+  # Drop the override once upstream no longer does.
+  flutter_webrtc:
+    path: third_party/flutter_webrtc
 
 # App icon: white Lucide phone on the Modernist accent red. Regenerate with
 # `dart run flutter_launcher_icons` after changing assets/icon/*.

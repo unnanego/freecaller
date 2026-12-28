@@ -280,12 +280,13 @@ class LiveKitService {
     // starts it the moment the server answers the join, alongside the rest.
     // The mic still stays silent on iOS until CallKit activates the audio
     // session (manual audio, AppDelegate), exactly as before.
-    // A user who muted while «Соединение…» was up gets no join publish at all;
-    // their later unmute publishes the mic the ordinary way. So does a phone
-    // that has not allowed the microphone yet: the ordinary way asks for it, and
-    // its failure ends the call instead of leaving it up in silence.
-    final fastMic = micAllowed && _joinMic.wanted(joinMic) == true;
-    if (!fastMic) {
+    // A user who muted while «Соединение…» was up gets it too, only silent (see
+    // [_silentMic]), so that every call opens its mic at the same point.
+    //
+    // Not on a phone that has not allowed the microphone yet: the ordinary way
+    // asks for it, and its failure ends the call instead of leaving it up in
+    // silence.
+    if (!micAllowed) {
       _joinMic.finish(joinMic);
     } else {
       // A publish that never lands must not hold every later mic change
@@ -295,7 +296,9 @@ class LiveKitService {
       });
     }
 
+    LocalAudioTrack? silentMic;
     try {
+      if (_joinMic.wanted(joinMic) == false) silentMic = await _silentMic();
       await room.connect(
         url,
         token,
@@ -304,8 +307,11 @@ class LiveKitService {
             : ConnectOptions(
                 rtcConfiguration: RTCConfiguration(iceServers: iceServers),
               ),
-        fastConnectOptions: fastMic
-            ? FastConnectOptions(microphone: const TrackOption(enabled: true))
+        fastConnectOptions: micAllowed
+            ? FastConnectOptions(
+                microphone: silentMic == null
+                    ? const TrackOption(enabled: true)
+                    : TrackOption(track: silentMic))
             : null,
       );
       if (generation != _generation) {
@@ -317,6 +323,7 @@ class LiveKitService {
       if (identical(_listener, listener)) _listener = null;
       _joinMic.finish(joinMic);
       try {
+        await silentMic?.stop();
         await listener.dispose();
         await room.disconnect();
         await room.dispose();
@@ -454,6 +461,15 @@ class LiveKitService {
     await _room?.localParticipant?.setMicrophoneEnabled(enabled);
   }
 
+  /// A microphone for a join that the user has already muted: it is opened as
+  /// usual, but not a sound of it is sent. [_settleJoinMic] turns this into an
+  /// ordinary mute, or into sound if they have unmuted in the meantime.
+  Future<LocalAudioTrack> _silentMic() async {
+    final track = await LocalAudioTrack.create(const AudioCaptureOptions());
+    track.mediaStreamTrack.enabled = false;
+    return track;
+  }
+
   /// The mic publish started by the join has landed (or given up): apply the
   /// last mic state asked for in the meantime, and let later changes through.
   void _settleJoinMic(Room room, Object joinMic, String callId) {
@@ -462,8 +478,16 @@ class LiveKitService {
     // still null while connect() is finishing; any OTHER room means this one
     // has been replaced.
     if (wanted == null || !identical(_room ?? room, room)) return;
-    room.localParticipant?.setMicrophoneEnabled(wanted).then((_) {},
-        onError: (Object e) {
+    final published =
+        room.localParticipant?.getTrackPublicationBySource(TrackSource.microphone);
+    final track = published?.track;
+    if (track != null) track.mediaStreamTrack.enabled = wanted; // see [_silentMic]
+    // Muted here with the capture left running, and not stopped as a mute during
+    // the call does: it has only just been opened.
+    final applied = published != null && !wanted
+        ? published.mute(stopOnMute: false)
+        : room.localParticipant?.setMicrophoneEnabled(wanted);
+    applied?.then((_) {}, onError: (Object e) {
       log('applying mic state after join failed', error: e);
       if (wanted && identical(_room ?? room, room)) _micFailed.add(callId);
     });

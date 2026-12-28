@@ -756,16 +756,22 @@ public class SwiftFlutterCallkitIncomingPlugin: NSObject, FlutterPlugin, CXProvi
         if data?.configureAudioSession != false {
             let session = AVAudioSession.sharedInstance()
             do{
-                try session.setCategory(AVAudioSession.Category.playAndRecord, options: [
-                    .allowBluetoothA2DP,
-                    .duckOthers,
+                // Freecaller patch: exactly what LiveKit sets when its engine
+                // starts, and nothing when it is already set. Upstream's own
+                // choice (ducking, 44.1 kHz, 5 ms buffer) differed, so each
+                // side undid the other's while the microphone was opening.
+                let mode = self.getAudioSessionMode(data?.audioSessionMode)
+                var options: AVAudioSession.CategoryOptions = [
                     .allowBluetooth,
-                ])
-                
-                try session.setMode(self.getAudioSessionMode(data?.audioSessionMode))
+                    .allowBluetoothA2DP,
+                    .allowAirPlay,
+                ]
+                if mode == .videoChat { options.insert(.defaultToSpeaker) }
+                if session.category != .playAndRecord || session.mode != mode
+                    || session.categoryOptions != options {
+                    try session.setCategory(.playAndRecord, mode: mode, options: options)
+                }
                 if activate { try session.setActive(data?.audioSessionActive ?? true) }
-                try session.setPreferredSampleRate(data?.audioSessionPreferredSampleRate ?? 44100.0)
-                try session.setPreferredIOBufferDuration(data?.audioSessionPreferredIOBufferDuration ?? 0.005)
             }catch{
                 print(error)
             }
